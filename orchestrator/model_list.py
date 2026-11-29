@@ -2,7 +2,9 @@
 provider itself, with the orchestrator's keys (Settings), so the list is never out of date and the browser never
 holds a key. A suggestion only: any model id can still be typed.
 
-- anthropic: GET /v1/models (its API, or base_url: an Anthropic-compatible endpoint).
+- anthropic: GET /v1/models (its API, or base_url: an Anthropic-compatible endpoint), with ANTHROPIC_API_KEY, or
+  else the Claude token (CLAUDE_CODE_OAUTH_TOKEN, as Claude Code sends it). For Claude Code (engine claude-code)
+  its aliases come first, and are the list when the API cannot be asked: they always mean the newest of each.
 - gemini: GET /v1beta/models, those that generate content.
 - openai: GET <base_url>/models; without a base URL, OpenAI's own, its chat models (not its embedding, speech or
   image ones).
@@ -27,6 +29,9 @@ ANTHROPIC = "https://api.anthropic.com"
 GEMINI = "https://generativelanguage.googleapis.com"
 OPENAI = "https://api.openai.com/v1"
 OLLAMA = "http://localhost:11434"
+# Claude Code's model aliases: each the newest model of its kind, so never out of date.
+CLAUDE_CODE_ALIASES = ("opus", "sonnet", "haiku")
+OAUTH_BETA = "oauth-2025-04-20"  # what Anthropic's API wants beside a Claude token
 CACHE_SECONDS = 600
 TIMEOUT = 8
 LIMIT = 4 << 20  # bytes of a reply read: OpenAI's list is long, not this long
@@ -66,11 +71,14 @@ def _named(ids: list[str]) -> list[str]:
 
 
 def _anthropic(base_url: str) -> list[str]:
-    key = credentials.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise Refused("no ANTHROPIC_API_KEY in Settings (a Claude token cannot list models)")
-    return _ids(_get(f"{(base_url or ANTHROPIC).rstrip('/')}/v1/models?limit=1000",
-                     {"x-api-key": key, "anthropic-version": "2023-06-01"}))
+    headers = {"anthropic-version": "2023-06-01"}
+    if key := credentials.get("ANTHROPIC_API_KEY"):
+        headers["x-api-key"] = key
+    elif token := credentials.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        headers |= {"Authorization": f"Bearer {token}", "anthropic-beta": OAUTH_BETA}
+    else:
+        raise Refused("no ANTHROPIC_API_KEY or Claude token in Settings")
+    return _ids(_get(f"{(base_url or ANTHROPIC).rstrip('/')}/v1/models?limit=1000", headers))
 
 
 def _gemini(_: str) -> list[str]:
@@ -110,8 +118,14 @@ def _ollama(base_url: str) -> list[str]:
 LISTS = {"anthropic": _anthropic, "gemini": _gemini, "openai": _openai, "llamacpp": _llamacpp, "ollama": _ollama}
 
 
-def models(provider: str, base_url: str = "") -> dict[str, Any]:
-    """{"models": [ids, sorted], "why": "" or why there are none}, kept for CACHE_SECONDS (a failure too, briefly)."""
+def models(provider: str, base_url: str = "", engine: str = "") -> dict[str, Any]:
+    """{"models": [ids, sorted], "why": "" or why there are none}, kept for CACHE_SECONDS (a failure too, briefly).
+    For Claude Code, Anthropic's list with Claude Code's aliases first, or the aliases alone (`why` saying why)."""
+    if engine == "claude-code":
+        found = models("anthropic", base_url)
+        listed = [name for name in found["models"] if name not in CLAUDE_CODE_ALIASES]
+        return {"models": [*CLAUDE_CODE_ALIASES, *listed],
+                "why": f"Claude Code's aliases only: {found['why']}" if found["why"] else ""}
     lister = LISTS.get(provider)
     if lister is None:
         return {"models": [], "why": f"no list of models for provider {provider or 'default'}: type its id"}

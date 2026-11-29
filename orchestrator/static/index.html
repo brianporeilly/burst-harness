@@ -537,7 +537,9 @@ const providerOption = { ...providerName, llamacpp: "llama.cpp server", openai: 
 // The models a provider offers (POST /api/models, asked of the provider with the orchestrator's keys), as a
 // field's suggestions: a datalist, so any id can still be typed. The field's title says why there are none.
 const modelsAsked = {};
-async function suggestModels(input, provider, baseUrl) {
+// For Claude Code (engine "claude-code"): its aliases (opus, sonnet, haiku) first, or alone when Anthropic's API
+// cannot be asked.
+async function suggestModels(input, provider, baseUrl, engine = "") {
   if (!input) return;
   let list = input.list;
   if (!list) {
@@ -545,7 +547,7 @@ async function suggestModels(input, provider, baseUrl) {
     input.after(list);
     input.setAttribute("list", list.id);
   }
-  const ask = JSON.stringify({ provider, base_url: baseUrl || "" });
+  const ask = JSON.stringify({ provider, base_url: baseUrl || "", engine });
   if (list.dataset.ask === ask) return;
   list.dataset.ask = ask;
   const kept = modelsAsked[ask];
@@ -556,8 +558,9 @@ async function suggestModels(input, provider, baseUrl) {
   const found = await modelsAsked[ask].found;
   if (list.dataset.ask !== ask) return;  // asked again since, for another provider
   list.replaceChildren(...found.models.map((name) => el("option", { value: name })));
-  input.title = found.models.length ? `${found.models.length} models from ${providerName[provider] || provider}; or type any id`
-    : `No suggestions: ${found.why}. Type the model's id.`;
+  input.title = !found.models.length ? `No suggestions: ${found.why}. Type the model's id.`
+    : found.why ? `${found.why}. Or type any id.`
+    : `${found.models.length} models from ${engine === "claude-code" ? "Claude Code" : providerName[provider] || provider}; or type any id`;
 }
 // A provider as a form gives it ("" is the default), and its base URL: what to ask for suggestions.
 const providerAsked = (chosen, url) => !defaults ? [chosen, url]
@@ -1203,7 +1206,7 @@ async function renderTask() {
   const switchTo = el("input", { type: "text", list: "continue-models", placeholder: `as now: ${modelLabel(t)}` });
   const suggested = el("datalist", { id: "continue-models" });
   const uses = t.uses || { provider: t.provider };
-  setTimeout(() => suggestModels(switchTo, ...(t.engine === "claude-code" ? ["anthropic", ""] : providerAsked(uses.provider, t.base_url || ""))));
+  setTimeout(() => suggestModels(switchTo, ...(t.engine === "claude-code" ? ["anthropic", "", "claude-code"] : providerAsked(uses.provider, t.base_url || ""))));
   // Its rounds, the merged ones first: a burst ran on the branch of one of them.
   const rounds = [...(t.rounds || []), { branch: t.branch, pr: t.pr, pr_state: t.pr_state }];
   const actions = [
@@ -1414,8 +1417,10 @@ function taskModelFields() {
   }
   taskProvider = provider;
   taskSettingsFields(claude);
-  suggestModels(taskForm.model, ...(claude && !endpoint ? ["anthropic", ""] : providerAsked(taskForm.provider.value, taskForm.base_url.value.trim())));
-  suggestModels(taskForm.auto_review_model, "anthropic", "");  // the reviewer: a Claude model, or a profile's name
+  suggestModels(taskForm.model, ...(claude && !endpoint ? ["anthropic", ""] : providerAsked(taskForm.provider.value, taskForm.base_url.value.trim())),
+                claude ? "claude-code" : "");
+  // The reviewer: Claude Code (a review without a profile runs on it), or a profile's name typed.
+  suggestModels(taskForm.auto_review_model, "anthropic", "", "claude-code");
 }
 
 // --- the task's model settings ---
@@ -1959,6 +1964,7 @@ function showReviewFallback(found) {
 function fallbackModelRow() {
   const to = document.getElementById("fallback-to").value;
   document.getElementById("fallback-model-row").classList.toggle("hidden", to !== "claude-code");
+  if (to === "claude-code") suggestModels(document.getElementById("fallback-model"), "anthropic", "", "claude-code");
 }
 document.getElementById("fallback-to").onchange = fallbackModelRow;
 

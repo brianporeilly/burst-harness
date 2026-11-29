@@ -121,3 +121,29 @@ def test_openai_is_openais_own_api_without_a_base_url():
     # The harness: a Claude model id is no model of OpenAI's.
     with credentials.overlay({"OPENAI_API_KEY": "k"}), pytest.raises(models.ProviderError, match="a Claude model"):
         models.build_model(replace(HarnessConfig(), provider="openai"))
+
+
+def test_without_a_key_anthropic_is_asked_with_the_claude_token(fake):
+    with credentials.overlay({"ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "c-token"}):
+        assert model_list.models("anthropic")["models"] == ["claude-haiku-5-5", "claude-opus-5-5"]
+    headers = Fake.seen[-1][1]
+    assert headers["Authorization"] == "Bearer c-token" and headers["anthropic-beta"] == model_list.OAUTH_BETA
+    assert headers.get("x-api-key") is None
+
+
+def test_claude_code_is_given_its_aliases_first_or_alone(fake):
+    listed = model_list.models("anthropic", engine="claude-code")
+    assert listed == {"models": ["opus", "sonnet", "haiku", "claude-haiku-5-5", "claude-opus-5-5"], "why": ""}
+    with credentials.overlay({"ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""}):
+        model_list._cache.clear()
+        alone = model_list.models("anthropic", engine="claude-code")
+    assert alone["models"] == ["opus", "sonnet", "haiku"]
+    assert alone["why"] == "Claude Code's aliases only: no ANTHROPIC_API_KEY or Claude token in Settings"
+    # The token refused (a 401): the aliases still.
+    assert model_list.models("anthropic", fake + "/refuse", engine="claude-code")["models"] == ["opus", "sonnet", "haiku"]
+
+
+def test_the_page_asks_for_claude_codes(fake):
+    app = TestClient(create_app(FakeBackend()), base_url="http://127.0.0.1")
+    said = app.post("/api/models", json={"provider": "anthropic", "engine": "claude-code"}, headers=CHANGE).json()
+    assert said["models"][:3] == ["opus", "sonnet", "haiku"]
