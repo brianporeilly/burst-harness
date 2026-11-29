@@ -281,8 +281,9 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
         it may send a key from Settings to the base URL given, so a page elsewhere must not be able to ask."""
         raw = await body(request)
         provider, base_url = str(raw.get("provider") or ""), str(raw.get("base_url") or "")
+        engine = "claude-code" if raw.get("engine") == "claude-code" else ""
         check_model(provider, base_url, "", task_providers())  # SpecError: a 400
-        return await run_in_threadpool(model_list.models, provider, base_url)
+        return await run_in_threadpool(model_list.models, provider, base_url, engine)
 
     @app.get("/api/tasks/{slug}")
     def task_detail(slug: str) -> dict[str, Any]:

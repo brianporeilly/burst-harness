@@ -109,6 +109,7 @@ def test_model_fields_are_suggested_from_the_provider_and_still_typed():
     no list of model ids is written into the page to go out of date."""
     text = PAGE.read_text()
     assert 'api("/api/models", { method: "POST"' in text and 'el("datalist"' in text
-    for field in ("taskForm.model", "taskForm.auto_review_model", "profileForm.model_id", "switchTo"):
+    for field in ("taskForm.model", "taskForm.auto_review_model", "profileForm.model_id", "switchTo",
+                  'document.getElementById("fallback-model")'):
         assert f"suggestModels({field}" in text, field
     assert '"claude-sonnet-5-5", "claude-haiku-5-5"]' not in text

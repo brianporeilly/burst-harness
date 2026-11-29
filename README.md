@@ -1286,7 +1286,10 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
   default model is a Claude one. In the form, the Model field suggests the
   provider's own models, asked of it with the orchestrator's keys
   (`POST /api/models`; a server's for llama.cpp, Ollama or a compatible
-  one); any id can still be typed. Claude
+  one; Anthropic's with its API key, or else the Claude token); any id can
+  still be typed. For Claude Code its aliases (`opus`, `sonnet`, `haiku`,
+  each the newest of its kind) come first, and are the suggestions when
+  Anthropic's list cannot be had. Claude
   Code is always Anthropic's, with the orchestrator's Claude token or
   Anthropic key. Each task shows what it uses (`uses`: provider, model and
   URL, the defaults filled in).
