@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.70.0 (2026-11-29)
+
+### Features
+
+- **orchestrator**: Claude Code's model suggestions: its aliases, and Anthropic's list with the
+  Claude token ([#89](https://github.com/brianporeilly/burst-harness/pull/89),
+  [`cf740e1`](https://github.com/brianporeilly/burst-harness/commit/cf740e1ce43c931f75cb5f4d23f9d0bcdc8477c7))
+
+
 ## v0.69.0 (2026-11-28)
 
 ### Features
