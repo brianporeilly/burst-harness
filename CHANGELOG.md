@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.73.0 (2026-12-03)
+
+### Features
+
+- **metrics**: Gemini's paid prices, with its own cache-read rate
+  ([#93](https://github.com/brianporeilly/burst-harness/pull/93),
+  [`7bd3372`](https://github.com/brianporeilly/burst-harness/commit/7bd3372b2a31da3d5ca9caa3431dfe9dbe32c8c1))
+
+
 ## v0.72.0 (2026-12-03)
 
 ### Features
