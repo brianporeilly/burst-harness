@@ -193,6 +193,10 @@
         <label>Base branch <input type="text" name="base_branch" placeholder="default"></label>
         <label>Name (the branch's) <input type="text" name="slug" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="from the prompt"></label>
       </div>
+      <div class="grid2">
+        <label>Repo token (a credential's name) <input type="text" name="git_credential" pattern="[A-Z][A-Z0-9_]{0,63}" placeholder="the forge's"></label>
+        <label>Reviewer's token (a credential's name) <input type="text" name="reviewer_credential" pattern="[A-Z][A-Z0-9_]{0,63}" placeholder="the forge's"></label>
+      </div>
       <label class="inline"><input type="checkbox" name="draft"> Open the PR as a draft</label>
       <label class="inline"><input type="checkbox" name="auto_continue"> Once its PR is merged, start the next round by itself</label>
       <label class="inline"><input type="checkbox" name="auto_review"> Review each PR with
@@ -1344,7 +1348,7 @@ async function openTaskForm(spec) {
 
 function fillTaskForm(spec) {
   const set = (name, value) => { if (taskForm[name] && value != null && value !== "") taskForm[name].value = value; };
-  for (const name of ["repo", "prompt", "engine", "provider", "base_url", "model", "base_branch", "egress"])
+  for (const name of ["repo", "prompt", "engine", "provider", "base_url", "model", "base_branch", "git_credential", "reviewer_credential", "egress"])
     set(name, spec[name]);
   if (spec.context_window) set("context_window", spec.context_window);
   if (spec.allow && spec.allow.length) set("allow", spec.allow.join(", "));
