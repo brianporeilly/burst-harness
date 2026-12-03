@@ -336,6 +336,25 @@ def test_a_task_keeps_its_model_settings_for_every_burst(tmp_path, harness, monk
             runner.create({"repo": "me/proj", "prompt": "x", "slug": "bad", **raw})
 
 
+def test_a_claude_code_task_takes_an_effort_for_claude_and_no_other_model_setting(tmp_path, harness, monkeypatch):
+    runner = _runner(tmp_path, limit=10)
+    made = runner.create({"repo": "me/proj", "prompt": "x", "slug": "cc", "engine": "claude-code",
+                          "model": "claude-opus-5-5", "effort": "high"})
+    assert made["settings"] == {"effort": "high"}
+    env = harness.started[-1][1].env
+    assert env["HARNESS_CLAUDE_EFFORT"] == "high" and "HARNESS_EFFORT" not in env
+    with monkeypatch.context() as patch:
+        patch.setattr("os.environ", {**env})
+        assert HarnessConfig.load(None, {}).claude_effort == "high"
+    harness.started[-1][1].finish(0, state="paused")
+    _settled(runner, "cc", "paused")
+    runner.resume("cc", "go on")
+    assert harness.started[-1][1].env["HARNESS_CLAUDE_EFFORT"] == "high"  # every burst
+    for raw in ({"thinking": "off"}, {"max_tokens": "8000"}, {"model_params": {"top_k": 5}}):
+        with pytest.raises(TasksError, match="Claude Code takes effort alone"):
+            runner.create({"repo": "me/proj", "prompt": "x", "slug": "bad", "engine": "claude-code", **raw})
+
+
 def test_a_llama_server_is_read_for_the_form(monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

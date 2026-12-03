@@ -427,6 +427,9 @@ class ClaudeCodeEngine:
         # its own default, whatever the harness's settings say.
         model = [] if not cfg.model_id or any(arg == "--model" or arg.startswith("--model=") for arg in yours) \
             else ["--model", cfg.model_id]
+        # claude_effort, likewise unless claude_args gives one: left out, Claude Code chooses.
+        effort = [] if not cfg.claude_effort or any(arg == "--effort" or arg.startswith("--effort=") for arg in yours) \
+            else ["--effort", cfg.claude_effort]
         # The MCP servers you configured, with their tools allowed: you chose them, and
         # nobody is there to approve each call. On the command line without keys, or from
         # the file that has them (prepare()).
@@ -444,7 +447,7 @@ class ClaudeCodeEngine:
                    *([json.dumps({"mcpServers": configured})] if configured else [])]
         servers = ["--mcp-config", *configs, "--allowedTools", ",".join(allowed)] if configs else []
         argv = [
-            "claude", *args, *model,
+            "claude", *args, *model, *effort,
             "--permission-mode", cfg.claude_permission_mode,
             "--settings", self.hook_settings(),
             "--append-system-prompt", self.rules() + lead if system is None else system,

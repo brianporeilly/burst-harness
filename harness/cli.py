@@ -190,6 +190,7 @@ def _overrides(args: argparse.Namespace) -> dict[str, Any]:
         "provider": args.provider,
         "model_id": args.model,
         "effort": args.effort,
+        "claude_effort": args.effort,  # --effort is Claude Code's too, when it is the engine
         "max_tokens": args.max_tokens,
         "base_url": args.base_url,
         "base_branch": args.base_branch,

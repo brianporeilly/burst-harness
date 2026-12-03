@@ -156,11 +156,11 @@
             <select name="thinking"><option value="">Default</option><option value="on">On</option><option value="off">Off</option></select>
           </label>
         </div>
-        <div class="grid2">
+        <div class="grid2" id="task-max-tokens-row">
           <label>Longest reply (tokens) <input type="number" name="max_tokens" min="0" placeholder="default (32000)"></label>
           <span></span>
         </div>
-        <label>Extra request parameters (JSON, sent with every request)
+        <label id="task-params-row">Extra request parameters (JSON, sent with every request)
           <textarea name="model_params" placeholder="{}" style="min-height:120px"></textarea></label>
         <p class="muted" id="task-params-note"></p>
         <p class="muted" id="task-params-examples"></p>
@@ -1480,13 +1480,15 @@ function taskFieldsFromParams() {
 
 function taskSettingsFields(claude) {
   const box = document.getElementById("task-settings");
-  box.classList.toggle("hidden", claude);
-  const efforts = EFFORTS[taskProvider];
+  // Claude Code takes an effort alone (`claude --effort`).
+  for (const id of ["task-max-tokens-row", "task-params-row", "task-params-note", "task-params-examples"])
+    document.getElementById(id).classList.toggle("hidden", claude);
+  const efforts = claude ? EFFORTS.anthropic : EFFORTS[taskProvider];
   const effort = taskForm.effort.value;
   taskForm.effort.replaceChildren(el("option", { value: "" }, "Default"), ...(efforts || []).map((name) => el("option", { value: name }, name)));
   taskForm.effort.value = efforts?.includes(effort) ? effort : "";
   box.querySelector('[data-for="effort"]').classList.toggle("hidden", !efforts);
-  box.querySelector('[data-for="thinking"]').classList.toggle("hidden", !["anthropic", "llamacpp"].includes(taskProvider));
+  box.querySelector('[data-for="thinking"]').classList.toggle("hidden", claude || !["anthropic", "llamacpp"].includes(taskProvider));
   document.getElementById("task-params-note").textContent = {
     anthropic: "Effort and thinking are Anthropic's own settings; little else belongs here.",
     llamacpp: "Thinking is the chat template's enable_thinking (Qwen, GLM and others): it is written into the JSON.",
@@ -1556,8 +1558,10 @@ taskForm.onsubmit = async (event) => {
   data.notify = !document.getElementById("task-notify").hidden && taskForm.notify.checked;
   // Only Anthropic takes effort and thinking as settings; elsewhere they are in the JSON already.
   if (taskProvider !== "anthropic") { delete data.effort; delete data.thinking; }
-  if (taskForm.engine.value === "claude-code") { delete data.max_tokens; delete data.model_params; }
-  if (taskParams() === null) { error.textContent = "The extra request parameters aren't a JSON object."; return; }
+  if (taskForm.engine.value === "claude-code") { delete data.max_tokens; delete data.model_params; delete data.thinking; }
+  if (taskForm.engine.value !== "claude-code" && taskParams() === null) {
+    error.textContent = "The extra request parameters aren't a JSON object."; return;
+  }
   delete data.mcp_other;
   const servers = mcpChoice(document.getElementById("task-mcp"));
   if (servers) data.mcp = servers;
