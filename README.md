@@ -776,6 +776,29 @@ Each token goes to its own forge alone. A repo on a host that is neither
 github.com nor listed gets no token, so it can be cloned only if it is public,
 and a PR can't be opened there.
 
+**A token for one task's repo.** An orchestrator's task on a repo is given its
+own forge's token and no other forge's: a task on Forgejo doesn't get the
+GitHub token. A question still gets them all. A task can also name the
+credentials that hold its tokens, in place of its forge's own:
+
+- `git_credential` is used as the forge's token (`FORGEJO_TOKEN`, or
+  `HARNESS_GIT_TOKEN` on GitHub) for the task's bursts, and for the
+  orchestrator's own calls about the task: reading its default branch and
+  following its PR. `reviewer_credential` is used as the reviewer's token
+  for reviews of its PRs.
+- The value is a credential's name, such as `PROJ_A_TOKEN`, set in Settings.
+  The task form has a field for each, and `POST /api/tasks` takes both. A
+  name with no value is refused when the task is made, and so is a model's
+  key, the gateway's token or Slack's.
+- If the credential is cleared later, the task's bursts get no token at all.
+  They don't fall back to the forge's own token.
+
+Give each a token from a user who can reach only that repo, and two tasks
+can't read each other's repos, even though they share a forge. The agent never
+holds the token, but it can still reach it (through the gateway with
+`--egress-inject git`, or from `/proc` without it, as described above). So the
+token is the limit on what it can read.
+
 ### Runners: hosts of your own (`--runners NAME=URL`, `--runner NAME`)
 
 ```toml

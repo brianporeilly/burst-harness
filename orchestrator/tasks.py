@@ -70,6 +70,7 @@ A queued task says what it waits for (`wait`, worked out when it is read): that,
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import secrets
@@ -85,7 +86,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from harness import ask, credentials, egress, git, job, models, runner
+from harness import ask, credentials, egress, forge, git, job, models, runner
 from harness.config import HarnessConfig
 from harness.gateway_control import Gateway, GatewayError
 
@@ -272,6 +273,8 @@ class TaskRunner:
         engine = str(raw.get("engine") or self.base.engine)
         if engine not in ENGINES:
             raise TasksError(f"The engine is one of {', '.join(ENGINES)}.")
+        git_credential = _credential(raw, "git_credential", url)
+        reviewer_credential = _credential(raw, "reviewer_credential", url)
         base_branch = str(raw.get("base_branch") or "").strip()
         if base_branch and not BRANCH.fullmatch(base_branch):
             raise TasksError(f"{base_branch!r} is not a branch name.")
@@ -280,7 +283,8 @@ class TaskRunner:
         elif not base_branch:
             # The repo's own default, not a guess: and a repo that cannot be read is refused now, not in a burst.
             try:
-                base_branch = git.default_branch(url, self.base)
+                with self._forge_overlay(url, git_credential):
+                    base_branch = git.default_branch(url, self.base)
             except git.GitError as err:
                 raise TasksError(f"{err} (the orchestrator reads it with the token of the repo's forge, if it "
                                  "has one)") from err
@@ -319,6 +323,9 @@ class TaskRunner:
             # Its network: the orchestrator's unless it chose log, and hosts added to the allowlist for it alone.
             "egress": egress_mode or None, "allow": allow, "runner": on or None,
             "base_branch": base_branch, "draft": bool(raw.get("draft")) and url is not None,
+            # The credentials holding its forge's tokens, in place of the forge's own: a token that reaches this
+            # repo alone keeps its bursts from reading the forge's other repos. "" for the forge's.
+            "git_credential": git_credential, "reviewer_credential": reviewer_credential,
             "auto_continue": bool(raw.get("auto_continue")) and url is not None,
             # Each PR reviewed, and the reviewer's findings fixed by itself: None, or the reviewer and max_cycles.
             "auto_review": self._auto_review(raw.get("auto_review")) if url is not None else None,
@@ -349,7 +356,7 @@ class TaskRunner:
         spec: dict[str, Any] = {
             key: record.get(key) for key in (
                 "repo", "prompt", "engine", "provider", "base_url", "model", "delegate_to", "mcp", "egress", "allow",
-                "runner", "base_branch")}
+                "runner", "base_branch", "git_credential", "reviewer_credential")}
         spec["context_window"] = record.get("context_window") or 0
         spec.update(record.get("settings") or {})  # effort, thinking, max_tokens, model_params
         for key in ("draft", "auto_continue", "keep_conversation", "setup", "notify"):
@@ -674,7 +681,8 @@ class TaskRunner:
                 or time.time() - float(record.get("pr_checked") or 0) < fresh):
             return
         try:
-            found: str | None = git.pr_state(pr, self.base)
+            with self._forge_overlay(record["repo"], record.get("git_credential") or ""):
+                found: str | None = git.pr_state(pr, self.base)
         except git.GitError as err:
             print(f"tasks: {slug}: {err}", flush=True)
             found = None
@@ -927,6 +935,25 @@ class TaskRunner:
         HARNESS_DELEGATE_TO: a burst run as a Job has no config file of the orchestrator's to read them from."""
         return self.profiles.environment(record.get("delegate_to")) if self.profiles is not None else {}
 
+    def _granted(self, record: dict[str, Any]) -> dict[str, str]:
+        """The credentials a burst is given: for_task's, and a reviewer's token for a review. A repo's task gets
+        its own forge's tokens and no other forge's, taken from its git_credential and reviewer_credential when
+        it names them."""
+        cfg = self._config(record)
+        review = bool(record.get("review"))
+        values = granted(credentials.for_task(cfg) + (credentials.reviewer_tokens(cfg) if review else []))
+        if not record.get("repo"):
+            return values  # a question clones nothing of its own
+        return own_forge(cfg, record["repo"], values, record.get("git_credential") or "",
+                         (record.get("reviewer_credential") or "") if review else "")
+
+    def _forge_overlay(self, url: str, name: str) -> contextlib.AbstractContextManager[None]:
+        """The orchestrator's own calls to a repo's forge as the task's git_credential, when it names one."""
+        home = forge.for_url(self.base, url) if name else None
+        if home is None:
+            return contextlib.nullcontext()
+        return credentials.overlay({var: "" for var in home.token_vars} | {home.token_vars[0]: credentials.get(name)})
+
     def _start(self, record: dict[str, Any]) -> None:
         """Start a burst of a queued task. Called with the lock held."""
         with open(self._output(record["slug"]), "ab") as output:
@@ -940,8 +967,7 @@ class TaskRunner:
             launched = self.launcher.start(
                 record["slug"], len(record["bursts"]) + 1, self._argv(record),
                 credentials.for_run([], {"PYTHONUNBUFFERED": "1", **self._model_env(record), **run}),
-                granted(credentials.for_task(self._config(record))
-                        + (credentials.reviewer_tokens(self._config(record)) if record.get("review") else [])),
+                self._granted(record),
                 self._output(record["slug"]))
         except LaunchError as err:
             with open(self._output(record["slug"]), "ab") as output:
@@ -1162,9 +1188,49 @@ def _roadmap_changed(record: dict[str, Any]) -> bool:
     return (record.get("project") or {}).get("plan_change") == "roadmap"
 
 
+# A credential's name, as Settings keeps it.
+CREDENTIAL = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# Credentials that are never a forge's token: a task naming one would send it to the forge.
+NOT_GIT = frozenset((*credentials.MODEL, *credentials.GATEWAY, *credentials.SLACK))
+
+
+def _credential(raw: dict[str, Any], key: str, url: str | None) -> str:
+    """A task's git_credential or reviewer_credential: the name of a credential that has a value, or ""."""
+    name = str(raw.get(key) or "").strip()
+    if not name:
+        return ""
+    if url is None:
+        raise TasksError(f"{key} is for a task with a repo: a question clones nothing.")
+    if not CREDENTIAL.fullmatch(name) or not credentials.is_secret(name) or name in NOT_GIT:
+        raise TasksError(f"{key}: {name!r} is not the name of a forge token's credential (such as PROJ_A_TOKEN).")
+    if not credentials.get(name):
+        raise TasksError(f"{key}: {name} has no value. Set it in Settings, Credentials, first.")
+    return name
+
+
+def own_forge(cfg: HarnessConfig, repo: str, values: dict[str, str], git_credential: str = "",
+              reviewer_credential: str = "") -> dict[str, str]:
+    """`values` with every forge's token taken out except the repo's own forge's. The token (and the reviewer's)
+    is taken from git_credential (reviewer_credential) when given, and is left out when that has no value,
+    rather than falling back to the forge's own."""
+    home = forge.for_url(cfg, repo)
+    every = set(credentials.GIT) | {var for found in forge.forges(cfg)
+                                    for var in (*found.token_vars, *found.reviewer_vars)}
+    own = (set(home.token_vars) | set(home.reviewer_vars)) if home else set()
+    kept = {name: value for name, value in values.items() if name not in every or name in own}
+    if home is not None:
+        for chosen, names in ((git_credential, home.token_vars), (reviewer_credential, home.reviewer_vars)):
+            if chosen:
+                for name in names:
+                    kept.pop(name, None)
+                if value := credentials.get(chosen):
+                    kept[names[0]] = value
+    return kept
+
+
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in (
-        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
+        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
         "state", "pr", "pr_state", "rounds", "message", "restarts", "sandbox", "said", "server_wait", "egress",
         "allow", "runner", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
         "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1]}
