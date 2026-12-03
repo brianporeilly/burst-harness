@@ -163,6 +163,22 @@ def test_claude_is_given_the_model_unless_claude_args_names_one(origin, tmp_path
     assert argv.count("--model") == 1 and argv[argv.index("--model") + 1] == "sonnet"
 
 
+def test_claude_is_given_its_effort_only_when_one_is_set(origin, tmp_path, monkeypatch, fake_claude):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pause")
+    _start(_ctx(origin, tmp_path))
+    assert "--effort" not in fake_claude()[0]  # Claude Code's own default, not the Messages API's `effort`
+
+    monkeypatch.setenv("HARNESS_CLAUDE_EFFORT", "medium")
+    _start(cli._open(_args(repo=str(tmp_path / "w2"), repo_url=str(origin), engine="claude-code")))
+    argv = fake_claude()[-1]
+    assert argv[argv.index("--effort") + 1] == "medium"
+
+    monkeypatch.setenv("HARNESS_CLAUDE_ARGS", "--effort=max")
+    _start(cli._open(_args(repo=str(tmp_path / "w3"), repo_url=str(origin), engine="claude-code")))
+    argv = fake_claude()[-1]
+    assert "--effort" not in argv and "--effort=max" in argv
+
+
 def test_bypassing_permissions_is_refused_outside_a_sandbox(origin, tmp_path, fake_claude):
     from harness.claude_code import ClaudeCodeEngine, ClaudeCodeError
 

@@ -206,6 +206,7 @@ def config_label(cfg: Any) -> dict[str, Any]:
 # The settings that shape how the agent works, for config_label's hash.
 SHAPING = frozenset({
     "engine", "provider", "model_id", "model_params", "max_tokens", "effort", "thinking", "context_window_limit",
+    "claude_effort",
     "model_timeout", "model_retries", "agents", "delegate_to", "router", "mcp",
     "docs_dir", "doc_max_bytes", "skills_dir", "repo_instructions", "repo_instructions_max_bytes", "resume_from",
     "offload_max_result_tokens", "offload_preview_tokens",

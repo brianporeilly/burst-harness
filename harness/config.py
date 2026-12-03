@@ -302,6 +302,9 @@ class HarnessConfig:
     claude_settings: str = ""
     # Extra arguments for every `claude` invocation, e.g. "--model opus".
     claude_args: str = ""
+    # Claude Code's effort (`claude --effort`): low, medium, high, xhigh or max. Empty: Claude Code's own default.
+    # (`effort` above is the Messages API's, for the Strands engine on Anthropic.)
+    claude_effort: str = ""
     # Claude Code's own attribution in what it commits and the PRs it opens (a
     # trailer on each commit, a line at the end of a PR's description). false
     # leaves both out.

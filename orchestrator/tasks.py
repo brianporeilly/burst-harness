@@ -302,6 +302,8 @@ class TaskRunner:
                 provider = "anthropic"  # and not the orchestrator's other provider's URL or model
             check_model(provider, base_url, model, task_providers())
             settings = model_settings(raw)
+            if engine == "claude-code" and (others := sorted(set(settings) - {"effort"})):
+                raise SpecError(f"Claude Code takes effort alone of the model settings, not {', '.join(others)}.")
             chosen = model_choice(self.base, provider, base_url, model, context_window, settings)
         except ValueError as err:  # SpecError is one
             raise TasksError(str(err) if isinstance(err, SpecError) else "The context window is a number of tokens.") from err
@@ -916,8 +918,11 @@ class TaskRunner:
     def _chosen(self, record: dict[str, Any]) -> dict[str, Any]:
         if record.get("review"):  # the reviewer's model (--model), not the task's
             return {}
-        return model_choice(self.base, record.get("provider") or "", record.get("base_url") or "",
-                            record.get("model") or "", record.get("context_window") or 0, record.get("settings"))
+        chosen = model_choice(self.base, record.get("provider") or "", record.get("base_url") or "",
+                              record.get("model") or "", record.get("context_window") or 0, record.get("settings"))
+        if record.get("engine") == "claude-code" and "effort" in chosen:
+            chosen["claude_effort"] = chosen.pop("effort")  # `claude --effort`, not the Messages API's
+        return chosen
 
     def _model_env(self, record: dict[str, Any]) -> dict[str, str]:
         """The task's provider and model as the burst's HARNESS_* settings, over the orchestrator's."""

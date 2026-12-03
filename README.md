@@ -1342,7 +1342,8 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
   description and not a model call. It fills in the context window (per
   slot) and says whether its chat template can switch thinking. That is `POST
   /api/probe` with `{"base_url": ...}`, from the page only. A task given its model or
-  any of these settings isn't routed. Claude Code tasks take none of them;
+  any of these settings isn't routed. A Claude Code task takes `effort` alone,
+  passed to `claude --effort` (the harness's `claude_effort`); left out,
   Claude Code chooses for itself.
 - Each burst is `harness run SLUG --task PROMPT --repo-url URL` as a
   subprocess, with the orchestrator's environment: its git token and model
@@ -1831,6 +1832,10 @@ commit, push, PR, release — is the same.
   refused on the `local` target, and the orchestrator's tasks use it (they always
   run in a sandbox). The git rules are a hook, and still refuse what they refuse
   in every mode. The harness never answers a prompt for you.
+- **Model and effort.** `model_id` is passed as `--model`, and `claude_effort`
+  (`HARNESS_CLAUDE_EFFORT`, or `--effort` with this engine) as `--effort`: low,
+  medium, high, xhigh or max. Unset, Claude Code uses its own default effort. A
+  `--model` or `--effort` in `claude_args` wins over either.
 - **Attribution.** Claude Code adds its own attribution to the commits it makes
   and the PRs it opens. `claude_attribution = false` (or
   `HARNESS_CLAUDE_ATTRIBUTION=false`) leaves it out of both. The orchestrator's
