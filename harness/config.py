@@ -257,6 +257,10 @@ class HarnessConfig:
     # root in a user namespace (hostUsers: false), so root there is an
     # unprivileged uid on the node. Unset: --root is refused on a cluster.
     root_pool: str = ""
+    # Other pools an orchestrator's task may choose, by name, in place of `pool`: one whose template runs another
+    # image, such as the sandbox with .NET and Godot (images/sandbox, target dotnet). Kept on their templates
+    # along with `pool` (recycle-warm).
+    task_pools: tuple[str, ...] = ()
     claim_name: str = ""
     # Hard deadline on a claim: the controller deletes it after this even if the
     # driver died mid-burst. Longer than any burst, shorter than forgotten.

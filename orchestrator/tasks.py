@@ -312,6 +312,7 @@ class TaskRunner:
             raise TasksError("egress is allowlist, or log: everything let through, and recorded.")
         allow = _hosts(raw.get("allow"))
         on = self._choose_runner(raw.get("runner"), question=url is None, network=bool(egress_mode or allow))
+        pool = self._pool(raw.get("pool"), runner=on)
         record = {
             "slug": slug, "repo": url, "prompt": prompt, "engine": engine, "model": model,
             "provider": provider, "base_url": base_url, "context_window": context_window, "settings": settings,
@@ -322,6 +323,8 @@ class TaskRunner:
             "delegate_to": delegate_to, "mcp": mcp_chosen,
             # Its network: the orchestrator's unless it chose log, and hosts added to the allowlist for it alone.
             "egress": egress_mode or None, "allow": allow, "runner": on or None,
+            # The warm pool its sandboxes are claimed from, in place of the orchestrator's: one of task_pools.
+            "pool": pool or None,
             "base_branch": base_branch, "draft": bool(raw.get("draft")) and url is not None,
             # The credentials holding its forge's tokens, in place of the forge's own: a token that reaches this
             # repo alone keeps its bursts from reading the forge's other repos. "" for the forge's.
@@ -356,7 +359,7 @@ class TaskRunner:
         spec: dict[str, Any] = {
             key: record.get(key) for key in (
                 "repo", "prompt", "engine", "provider", "base_url", "model", "delegate_to", "mcp", "egress", "allow",
-                "runner", "base_branch", "git_credential", "reviewer_credential")}
+                "runner", "pool", "base_branch", "git_credential", "reviewer_credential")}
         spec["context_window"] = record.get("context_window") or 0
         spec.update(record.get("settings") or {})  # effort, thinking, max_tokens, model_params
         for key in ("draft", "auto_continue", "keep_conversation", "setup", "notify"):
@@ -840,6 +843,8 @@ class TaskRunner:
         review = record.get("review")
         engine = ("strands" if review.get("profile") else "claude-code") if review else record["engine"]
         argv = [sys.executable, "-m", "harness", "--engine", engine, "--claim-ttl", str(self.claim_ttl)]
+        if record.get("pool"):
+            argv += ["--pool", record["pool"]]  # its reviews too: a reviewer may run the tests, on the same toolchain
         if engine == "claude-code":
             # Nobody is there to approve a command, and a task is always in a sandbox: it may run anything
             # (the git rules still hold, as a hook).
@@ -934,6 +939,20 @@ class TaskRunner:
         """The profiles, and who this task's lead may hand work to, as the burst's HARNESS_AGENTS and
         HARNESS_DELEGATE_TO: a burst run as a Job has no config file of the orchestrator's to read them from."""
         return self.profiles.environment(record.get("delegate_to")) if self.profiles is not None else {}
+
+    def _pool(self, raw: Any, *, runner: str) -> str:
+        """A task's pool: "" for the orchestrator's own, or one of its task_pools, on a cluster and not on a runner."""
+        name = str(raw or "").strip()
+        if not name or name == self.base.pool:
+            return ""
+        if self.base.target != "agent-sandbox":
+            raise TasksError("A pool is for a cluster's sandboxes: this orchestrator runs its tasks in containers.")
+        if runner:
+            raise TasksError("A task on a runner runs there, not in a cluster's pool: choose one or the other.")
+        if name not in self.base.task_pools:
+            offered = ", ".join(self.base.task_pools) or "none (task_pools is empty)"
+            raise TasksError(f"No pool named {name} for tasks. The ones there are: {offered}.")
+        return name
 
     def _granted(self, record: dict[str, Any]) -> dict[str, str]:
         """The credentials a burst is given: for_task's, and a reviewer's token for a review. A repo's task gets
@@ -1232,7 +1251,7 @@ def _summary(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in (
         "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
         "state", "pr", "pr_state", "rounds", "message", "restarts", "sandbox", "said", "server_wait", "egress",
-        "allow", "runner", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
+        "allow", "runner", "pool", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
         "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1]}
 
 
