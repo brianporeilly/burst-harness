@@ -123,6 +123,11 @@ NO_OUTCOME = """You stopped without writing {outcome}. Write it now (finish, pau
 BAD_OUTCOME = """{outcome} could not be applied: {error}
 Fix the problem and write {outcome} again, then end your turn."""
 
+# A burst stopped by the plan's limit (a subscription's window refusing calls): paused, to carry on once it resets.
+PLAN_LIMIT = "Stopped at Claude's plan limit: its {window} window is refusing calls{resets}."
+PLAN_NEXT_STEP = ("Stopped at Claude's plan limit ({window} window{resets}). Continue once it has reset, to carry on "
+                  "from here.")
+
 
 # Claude Code's headless permission modes; BYPASS runs anything without asking, only in a sandbox.
 BYPASS = "bypassPermissions"
@@ -214,6 +219,8 @@ class ClaudeCodeEngine:
         # is written and its turn is over, or when the burst's time is up.
         self.pid_file = f"{self.dir}/claude-{uuid.uuid4().hex[:12]}.pid"
         self.ended = False
+        # The plan's window that refused Claude's calls, and when it resets (ClaudeUsage.rejected): the burst pauses.
+        self.plan_limit: tuple[str, str | None] | None = None
         # The project tool (project_tool.py), in a project or its setup round: where it is put, and whether it was.
         self.project_dir = f"{self.dir}/project" if self.remote else str(self.state_dir() / "project")
         self.project_tool = f"{self.project_dir}/project_tool.py"
@@ -469,7 +476,7 @@ class ClaudeCodeEngine:
         A failed `claude` invocation (not logged in, bad flag, API down) ends the
         run: asking again would fail the same way.
         """
-        if not self._run(prompt, resume=False) or budget.pause(self.ctx):
+        if not self._run(prompt, resume=False) or self._stopped():
             return
         for attempt in range(self.ctx.cfg.max_fixup_attempts + 1):
             outcome, error = self._read_outcome()
@@ -480,10 +487,32 @@ class ClaudeCodeEngine:
             if attempt == self.ctx.cfg.max_fixup_attempts:
                 break
             follow_up = BAD_OUTCOME.format(outcome=OUTCOME_PATH, error=error) if error else NO_OUTCOME.format(outcome=OUTCOME_PATH)
-            if not self._run(follow_up, resume=True) or budget.pause(self.ctx):
+            if not self._run(follow_up, resume=True) or self._stopped():
                 return
         if git.is_dirty(self.target):
             print(f"\n! No usable outcome. Uncommitted work left as-is:\n{git.dirty_summary(self.target)}", file=sys.stderr)
+
+    def _stopped(self) -> bool:
+        """Pause a burst that reached the plan's limit or its budget. True if it did."""
+        return self._plan_pause() or budget.pause(self.ctx)
+
+    def _plan_pause(self) -> bool:
+        """Pause a burst whose calls the plan's limit refused, saying which window and when it resets (in `said`,
+        for the orchestrator), unless it ended some other way meanwhile. True if it did."""
+        ctx = self.ctx
+        if self.plan_limit is None or ctx.terminal or ctx.waiting:
+            return False
+        window, resets = self.plan_limit
+        when = f", which resets at {resets}" if resets else ""
+        summary = PLAN_LIMIT.format(window=window, resets=when)
+        print(f"\n! {summary}", flush=True)
+        try:
+            print(terminal.pause(ctx, summary=summary, next_step=PLAN_NEXT_STEP.format(window=window, resets=when),
+                                 by_harness=True))
+        except Exception as err:  # noqa: BLE001 -- the run ends either way; the sandbox is kept with the work
+            print(f"! Could not pause: {type(err).__name__}: {err}")
+        ctx.said = {**ctx.said, "plan_limit": {"window": window, "resets": resets}}
+        return True
 
     def ask(self, prompt: str, system: str) -> str:
         """One `claude -p` with `system` in place of a task's rules (a review): its last reply, "" for none. The
@@ -503,6 +532,9 @@ class ClaudeCodeEngine:
         finally:
             if timer is not None:
                 timer.cancel()
+        if self.plan_limit is not None:  # its reply is the limit's notice, not a review
+            window, resets = self.plan_limit
+            raise ValueError(PLAN_LIMIT.format(window=window, resets=f", which resets at {resets}" if resets else ""))
         said = str((self.result or {}).get("result") or "").strip()
         if code != 0 and not said:
             print(f"! claude exited with status {code}.", file=sys.stderr)
@@ -539,7 +571,7 @@ class ClaudeCodeEngine:
                 timer.cancel()
         if self.ended:  # the harness ended it: its outcome is written, or the time is up
             return True
-        if code != 0 and not limits.reason:
+        if code != 0 and not limits.reason and self.plan_limit is None:
             print(f"! claude exited with status {code}; not retrying.", file=sys.stderr)
             return False
         return True
@@ -596,7 +628,13 @@ class ClaudeCodeEngine:
             for key, value in (event.get("usage") or {}).items():
                 if isinstance(value, int):
                     self.usage[key] = self.usage.get(key, 0) + value
-            if why := _budget_stop(str(event.get("subtype") or ""), self.ctx.cfg, self.turns, self.cost):
+            if event.get("is_error") and (refused := self.seen.rejected()):
+                # The plan refused the call: nothing more will run until it resets. Ended now, as claude does
+                # not always exit by itself after saying so.
+                self.plan_limit = refused
+                if not self.ended:
+                    self._end()
+            elif why := _budget_stop(str(event.get("subtype") or ""), self.ctx.cfg, self.turns, self.cost):
                 limits = budget.of(self.ctx)
                 limits.reason = limits.reason or why
             elif not self.ended and self.target.read_file(OUTCOME_PATH) is not None:

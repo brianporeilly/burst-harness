@@ -39,6 +39,13 @@ elif mode == "bad-then-good":
     outcome = {"state": "abandon", "reason": "not worth it"} if resumed else {"state": "done"}
 if outcome:
     json.dump(outcome, open(".harness/outcome.json", "w"))
+if mode == "limit":  # the plan's window refuses the call; claude says so, and stays running
+    emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour",
+          "unifiedWindows": {"five_hour": {"utilization": 1.0, "resetsAt": 1795039800, "status": "rejected"}}}})
+    emit({"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+          "api_error_status": 429, "result": "You've hit your 5-hour limit"})
+    time.sleep(60)
+    sys.exit(1)
 if mode == "fail":
     emit({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in"})
     sys.exit(1)
@@ -301,6 +308,59 @@ def test_claude_is_ended_when_the_bursts_time_is_up_and_the_burst_pauses(origin,
     assert time.time() - started < 25
     assert ctx.terminal == "paused" and ctx.said["budget"] == "the burst's time is up"
     assert "work.txt" in sh_git(origin, "ls-tree", "-r", "--name-only", "harness/t").split()  # nothing stranded
+
+
+def test_a_plan_limit_pauses_the_burst_at_once_saying_when_it_resets(origin, tmp_path, monkeypatch, fake_claude):
+    """Claude Pro's 5-hour limit ended two bursts as failed, after waiting on a claude that did not exit."""
+    import time
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    ctx = _ctx(origin, tmp_path)
+    started = time.time()
+    _start(ctx)
+    assert time.time() - started < 25  # not the minute claude stayed running
+    assert ctx.terminal == "paused"
+    assert ctx.said["plan_limit"] == {"window": "five_hour", "resets": "2026-11-18T22:10:00+00:00"}
+    assert "plan limit" in ctx.said["summary"] and "2026-11-18T22:10:00+00:00" in ctx.said["summary"]
+    assert "work.txt" in sh_git(origin, "ls-tree", "-r", "--name-only", "harness/t").split()  # its work pushed
+    assert len(fake_claude()) == 1  # not asked again for an outcome
+
+
+def test_a_review_at_the_plan_limit_is_not_posted_as_its_findings(origin, tmp_path, monkeypatch, fake_claude):
+    from harness.claude_code import ClaudeCodeEngine
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    engine = ClaudeCodeEngine(_ctx(origin, tmp_path))
+    engine.prepare()
+    with pytest.raises(ValueError, match="plan limit"):
+        engine.ask("review it", "you review")
+
+
+def test_an_agent_in_a_target_with_no_git_identity_commits_as_the_harness(origin, tmp_path, monkeypatch):
+    """A sandbox has no git identity: the harness's commits had one (-c), the agent's own commits failed."""
+    from dataclasses import dataclass
+
+    from harness.exec_target import SubprocessTarget
+
+    @dataclass(frozen=True)
+    class Here(SubprocessTarget):  # a target other than local, run here
+        def exec_prefix(self, *, stdin=False, tty=False):
+            return []
+
+        def describe(self):
+            return "here"
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-gitconfig"))  # no identity of your own
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setattr(cli, "_build_target", lambda cfg, repo, slug, branch="": Here(repo=repo))
+    ctx = cli._open(_args(repo=str(tmp_path / "w"), repo_url=str(origin), engine="claude-code"))
+    env = dict(ctx.target.env)
+    assert env["GIT_AUTHOR_NAME"] == env["GIT_COMMITTER_NAME"] == "burst-harness"
+    assert env["GIT_AUTHOR_EMAIL"] == env["GIT_COMMITTER_EMAIL"] == "burst-harness@users.noreply.github.com"
+
+    sh_git(tmp_path / "w", "config", "user.email", "me@example.com")
+    ctx = cli._open(_args(repo=str(tmp_path / "w"), repo_url=str(origin), engine="claude-code"))
+    assert "GIT_AUTHOR_NAME" not in dict(ctx.target.env)  # its own identity stands
 
 
 def test_a_lead_whose_server_is_down_falls_back_to_claude_code(origin, tmp_path, monkeypatch, fake_claude):

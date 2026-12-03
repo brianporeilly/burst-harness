@@ -1821,6 +1821,14 @@ commit, push, PR, release — is the same.
   exactly as the Strands terminal tools would, and asks again (up to
   `max_fixup_attempts`) if it is missing or invalid. A failing `claude` (not logged
   in, API down) ends the run rather than being retried.
+- **Plan limits.** When a subscription's limit window refuses Claude's calls
+  (its `status` is `rejected`), the burst pauses at once, its work committed
+  and pushed. `said.plan_limit` gives the window and when it `resets`, so you
+  can continue it after that time. A PR review that hits the limit fails rather
+  than posting the limit's notice as its findings.
+- **Git identity.** In a sandbox with no git identity, the agent's own commits
+  are authored as the harness's (`git_user_name` and `git_user_email`, else
+  `burst-harness`), through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`.
 - **Interactive** (`chat`): `claude` in a tmux session attached to your terminal.
   Detach with `Ctrl-b d` and it keeps running (the target is kept); `chat` again
   reattaches. When the session ends, its outcome is applied, or uncommitted work

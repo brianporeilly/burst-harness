@@ -320,7 +320,8 @@ def _open(args: argparse.Namespace) -> HarnessContext:
             raise SystemExit(f"No git repository at {target.describe()}.")
         if not repo_toml_read and (text := target.read_file(CONFIG_FILENAME)):
             cfg = HarnessConfig.load(text, overrides)
-        if not cfg.git_user_name and not cfg.git_user_email and not git.has_identity(target):
+        has_identity = git.has_identity(target)
+        if not cfg.git_user_name and not cfg.git_user_email and not has_identity:
             cfg = replace(
                 cfg,
                 git_user_name="burst-harness",
@@ -329,8 +330,11 @@ def _open(args: argparse.Namespace) -> HarnessContext:
             print(f"No git identity found; commits will be authored as {cfg.git_user_name}.")
         url = git.remote_url(target, cfg.remote)
         key = state.state_key(url, target.repo)
+        if not has_identity and not isinstance(target, LocalTarget):
+            # The agent's own commits as well as the harness's: without one, each `git commit` it ran failed.
+            target = replace(target, env=(*target.env, *_git_identity(cfg)))
         if cfg.build_cache and not isinstance(target, LocalTarget):
-            target = replace(target, env=_build_cache(target, cfg.build_cache, key, cfg))
+            target = replace(target, env=(*target.env, *_build_cache(target, cfg.build_cache, key, cfg)))
         return HarnessContext(
             target=target,
             cfg=cfg,
@@ -343,6 +347,16 @@ def _open(args: argparse.Namespace) -> HarnessContext:
     except BaseException:
         target.release()
         raise
+
+
+def _git_identity(cfg: HarnessConfig) -> tuple[tuple[str, str], ...]:
+    """The agent's git identity, for a target that has none: the harness's own (git_user_name and _email)."""
+    found = []
+    if cfg.git_user_name:
+        found += [("GIT_AUTHOR_NAME", cfg.git_user_name), ("GIT_COMMITTER_NAME", cfg.git_user_name)]
+    if cfg.git_user_email:
+        found += [("GIT_AUTHOR_EMAIL", cfg.git_user_email), ("GIT_COMMITTER_EMAIL", cfg.git_user_email)]
+    return tuple(found)
 
 
 def _build_cache(target: Any, root: str, key: str, cfg: HarnessConfig | None = None) -> tuple[tuple[str, str], ...]:

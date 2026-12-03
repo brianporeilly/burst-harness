@@ -85,3 +85,16 @@ def test_claude_codes_compactions_are_counted_and_its_window_is_set(tmp_path, ca
 
     ctx.cfg = replace(ctx.cfg, claude_compact_window=0)  # Claude Code's own
     assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in ClaudeCodeEngine(ctx).command("-p", "go")
+
+
+def test_the_window_refusing_calls_and_when_it_resets():
+    from harness.claude_usage import ClaudeUsage
+
+    seen = ClaudeUsage()
+    assert seen.rejected() is None
+    seen.rate_limit(_limits(0.6, 0.2)["rate_limit_info"])
+    assert seen.rejected() is None  # allowed
+    refusing = _limits(1.0, 0.3)["rate_limit_info"]
+    refusing["unifiedWindows"]["five_hour"]["status"] = "rejected"
+    seen.rate_limit(refusing)
+    assert seen.rejected() == ("five_hour", "2026-11-18T22:10:00+00:00")
