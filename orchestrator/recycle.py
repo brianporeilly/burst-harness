@@ -1,5 +1,5 @@
 """Keep a cluster's warm pools on their templates: every `interval` seconds, the idle sandboxes of the pools
-tasks and sessions claim from (pool, root_pool) that are out of date with their template are replaced
+tasks and sessions claim from (pool, root_pool, task_pools) that are out of date with their template are replaced
 (harness/warm_pool.py). After an image bump, the next claim gets the new image without anyone recycling
 the pool by hand. ORCHESTRATOR_RECYCLE sets the interval (default 300; 0 turns it off).
 """
@@ -21,7 +21,7 @@ INTERVAL = 300
 class Recycler:
     def __init__(self, base: HarnessConfig, interval: int = INTERVAL) -> None:
         self.base, self.interval = base, interval
-        self.pools = tuple(dict.fromkeys(p for p in (base.pool, base.root_pool) if p))
+        self.pools = tuple(dict.fromkeys(p for p in (base.pool, base.root_pool, *base.task_pools) if p))
         self.last_error = ""
 
     def once(self) -> list[str]:

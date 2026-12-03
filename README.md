@@ -540,6 +540,7 @@ target = "agent-sandbox"
 namespace = "agent-sandbox-system"
 pool = "coding-agent"
 root_pool = "coding-agent-root"                 # for --root: a hostUsers: false template
+task_pools = ["coding-agent-dotnet"]            # pools an orchestrator's task may choose instead of pool
 ```
 
 A repo's own file:
@@ -1297,6 +1298,13 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
   words), `engine` (`strands` or `claude-code`), `base_branch` (by
   default the repo's own, which the orchestrator reads with its git token, so
   a repo it cannot read is refused right away), and `draft`.
+- `pool`, on a cluster: the warm pool its sandboxes are claimed from, for its
+  bursts and the reviews of its PRs, in place of the orchestrator's `pool`.
+  It must be one of `task_pools` (`HARNESS_TASK_POOLS`, comma-separated):
+  pools whose templates run another image, such as the sandbox with .NET and
+  Godot. The form offers them when there are any. A task can't use both a pool
+  and a runner. The orchestrator keeps these pools' idle sandboxes up to date
+  with their templates, like its own (`ORCHESTRATOR_RECYCLE`).
 - The model: `provider`, `model`, `base_url` and `context_window`. A task can
   use any provider the harness has: the built-ins and installed provider
   plugins, listed as `task_providers` in `GET /api/info`. A session's

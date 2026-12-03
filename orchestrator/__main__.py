@@ -183,7 +183,7 @@ def main() -> None:
         recycle_every = int(os.environ.get(RECYCLE_ENV) or RECYCLE_INTERVAL)
     except ValueError:
         parser.error(f"{RECYCLE_ENV} is a number of seconds (0 for never).")
-    if backend.name == "agent-sandbox" and recycle_every > 0 and (base.pool or base.root_pool):
+    if backend.name == "agent-sandbox" and recycle_every > 0 and (base.pool or base.root_pool or base.task_pools):
         # After an image bump, the warm pools' idle sandboxes are replaced from their templates (recycle.py).
         print(f"Warm pools kept on their templates: every {recycle_every}s ({RECYCLE_ENV})")
         Recycler(base, recycle_every).start()

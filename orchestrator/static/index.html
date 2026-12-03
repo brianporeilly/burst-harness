@@ -185,6 +185,9 @@
         </label>
         <label>Also allow (hosts, for this task) <input type="text" name="allow" placeholder="docs.example.com, *.example.org"></label>
       </div>
+      <div id="task-pool-box" class="hidden">
+        <label>Sandbox pool <select name="pool" id="task-pool"></select></label>
+      </div>
       <div id="task-runner-box" class="hidden">
         <label>Runs on <select name="runner" id="task-runner"></select></label>
         <p class="muted" id="task-runner-note"></p>
@@ -603,6 +606,11 @@ async function loadInfo() {
   const choice = taskForm.provider;
   choice.replaceChildren(choice.options[0], ...(info.task_providers || []).map((name) =>
     el("option", { value: name }, providerOption[name] || name)));
+  // On a cluster with task_pools, the pools a task may be claimed from: the default first.
+  const pools = info.task_pools || [], poolBox = document.getElementById("task-pool-box");
+  taskForm.pool.replaceChildren(...pools.map((name, at) => el("option", { value: at ? name : "" },
+    at ? name : `${name} (the default)`)));
+  poolBox.classList.toggle("hidden", pools.length < 2);
   document.getElementById("slack-status").textContent = info.slack ? `Slack: ${info.slack}.` : "";
   const notify = document.getElementById("task-notify");
   const slackOn = String(info.slack || "").startsWith("connected");
@@ -1353,6 +1361,7 @@ function fillTaskForm(spec) {
   if (spec.context_window) set("context_window", spec.context_window);
   if (spec.allow && spec.allow.length) set("allow", spec.allow.join(", "));
   if (spec.runner) set("runner", spec.runner);
+  if (spec.pool) set("pool", spec.pool);
   for (const name of ["draft", "auto_continue", "keep_conversation", "setup", "notify"])
     if (taskForm[name]) taskForm[name].checked = !!spec[name];
   taskForm.auto_review.checked = !!spec.auto_review;
@@ -1553,6 +1562,7 @@ taskForm.onsubmit = async (event) => {
   const servers = mcpChoice(document.getElementById("task-mcp"));
   if (servers) data.mcp = servers;
   if (document.getElementById("task-runner-box").classList.contains("hidden")) delete data.runner;
+  if (document.getElementById("task-pool-box").classList.contains("hidden")) delete data.pool;
   const picker = document.getElementById("task-delegates");
   if (!picker.classList.contains("hidden"))
     data.delegate_to = [...picker.querySelectorAll("input:checked")].map((box) => box.value);

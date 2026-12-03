@@ -1100,11 +1100,11 @@ def cmd_release(args: argparse.Namespace) -> int:
 
 
 def cmd_recycle_warm(args: argparse.Namespace) -> int:
-    """Replace the idle sandboxes of the pools (pool, root_pool) that differ from their templates now."""
+    """Replace the idle sandboxes of the pools (pool, root_pool, task_pools) that differ from their templates now."""
     from . import warm_pool
 
     cfg = HarnessConfig.load(None, _overrides(args))
-    pools = tuple(p for p in (cfg.pool, cfg.root_pool) if p)
+    pools = tuple(dict.fromkeys(p for p in (cfg.pool, cfg.root_pool, *cfg.task_pools) if p))
     if not pools:
         raise SystemExit("Name the warm pools: --pool (and root_pool in the configuration).")
     try:

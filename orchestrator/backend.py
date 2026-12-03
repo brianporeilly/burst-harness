@@ -481,6 +481,8 @@ class ClusterBackend(PodmanBackend):
         found = super().info()
         found["defaults"]["allowed_for_good"] = []  # a cluster session's approvals go in its own allowlist
         found["namespace"] = self.base.namespace
+        # The pools a task may be claimed from, the default first (task_pools).
+        found["task_pools"] = list(dict.fromkeys(p for p in (self.base.pool, *self.base.task_pools) if p))
         return found
 
     def exists(self, name: str) -> bool:
