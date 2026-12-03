@@ -2149,12 +2149,13 @@ place. Anything a provider cannot accept is logged, not silently dropped.
 
 ## Containers
 
-Three images, all published to GHCR by `.github/workflows/images.yml`:
+Four images, all published to GHCR by `.github/workflows/images.yml`:
 
 | Image | Built from | Role |
 |---|---|---|
 | `burst-harness` | `Dockerfile` | The driver: harness, `git`, `gh`, `kubectl`. |
 | `burst-harness-sandbox` | `images/sandbox/Containerfile` | What a SandboxTemplate runs. |
+| `burst-harness-sandbox-dotnet` | `images/sandbox/Containerfile`, target `dotnet` | The sandbox with the .NET 8 and 10 SDKs and Godot's .NET build (`godot`), for C# and Godot projects. Give it a pool of its own (`task_pools`), or `--image` on podman. |
 | `burst-harness-gateway` | `gateway/Containerfile` | The egress gateway: a sidecar per sandbox on podman, or one shared by a namespace's sandboxes in a cluster (`EGRESS_CONTROL`; see the top of `gateway/burst_gateway.py`). Standalone: nothing from the harness. |
 
 Each is tagged `sha-<commit>` and `main` on every merge to main, and `X.Y.Z` on

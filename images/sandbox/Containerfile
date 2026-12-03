@@ -36,7 +36,7 @@
 # Deliberately absent: credentials of any kind, and gh. The harness clones and
 # pushes with a token it passes per command, and opens PRs from the driver, so
 # nothing in here can push or exfiltrate a token.
-FROM registry.fedoraproject.org/fedora:44
+FROM registry.fedoraproject.org/fedora:44 AS sandbox
 
 RUN dnf -y install --setopt=install_weak_deps=False \
       git-core coreutils findutils grep sed gawk diffutils patch which procps-ng \
@@ -175,3 +175,51 @@ COPY burst-sandbox-wait /usr/local/bin/burst-sandbox-wait
 # `args`, not `command`, or the entrypoint (and so the config) is skipped.
 ENTRYPOINT ["burst-sandbox-init", "--"]
 CMD ["sleep", "infinity"]
+
+# The sandbox with .NET and Godot (burst-harness-sandbox-dotnet, `--target
+# dotnet`), for C# and Godot projects: the .NET 8 SDK, which is what Godot's C#
+# packages target, and the current LTS (10); and Godot's .NET build, headless or
+# on Xvfb (window-shot), as `godot`. Godot's own packages (Godot.NET.Sdk,
+# GodotSharp, the source generators) are in a NuGet source of the machine's, so
+# a Godot project restores and builds without reaching nuget.org. Other
+# packages (a test framework) still need api.nuget.org on the allowlist.
+# Not included: export templates (a build for players is made elsewhere), and
+# Blender.
+# The check: a C# script compiled offline, then run by Godot, headless and in a
+# window.
+FROM sandbox AS dotnet
+USER root
+RUN dnf -y install --setopt=install_weak_deps=False \
+      dotnet-sdk-8.0 dotnet-sdk-10.0 fontconfig libXinerama libXext libXrender libglvnd-egl \
+ && dnf clean all \
+ && dotnet --list-sdks | grep -q '^8\.' && dotnet --list-sdks | grep -q '^10\.'
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    DOTNET_GENERATE_ASPNET_CERTIFICATE=false
+ARG GODOT_VERSION=4.7.2
+RUN case "$(uname -m)" in \
+      x86_64)  arch=x86_64 sum=129f82db7bafd54ae14bb5bb284041c73860e8c7a009a3a026ca5e946cbff247 ;; \
+      aarch64) arch=arm64 sum=0dc8ad63feacc6c19d7cb5c89ae828085b0ac3fa8039bc816a08a0537744e523 ;; \
+      *) echo "no Godot .NET build for $(uname -m)" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSLo /tmp/godot.zip \
+      "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_mono_linux_${arch}.zip" \
+ && echo "$sum  /tmp/godot.zip" | sha256sum -c - \
+ && unzip -q /tmp/godot.zip -d /opt && rm /tmp/godot.zip \
+ && mv "/opt/Godot_v${GODOT_VERSION}-stable_mono_linux_${arch}" /opt/godot \
+ && ln -s "/opt/godot/Godot_v${GODOT_VERSION}-stable_mono_linux.${arch}" /usr/local/bin/godot \
+ && godot --headless --version | grep -q "^${GODOT_VERSION}\.stable\.mono\."
+COPY godot-nuget.config /etc/opt/NuGet/Config/godot.config
+COPY --chown=1000:1000 godot-check /tmp/godot-check
+USER 1000
+RUN cd /tmp/godot-check && NUGET_PACKAGES=/tmp/nuget dotnet build -nologo -v q \
+ && { godot --headless --path . --import > /dev/null 2>&1 || true; } \
+ && godot --headless --path . 2>&1 | tee /tmp/headless.log && grep -q '^csharp ran$' /tmp/headless.log \
+ && window-shot --until-exit --timeout 120 -- godot --path . --rendering-driver opengl3 2>&1 | tee /tmp/window.log \
+ && grep -q '^csharp ran$' /tmp/window.log \
+ && rm -rf /tmp/godot-check /tmp/nuget /tmp/headless.log /tmp/window.log \
+      /home/agent/.local /home/agent/.cache /home/agent/.config /home/agent/.dotnet /home/agent/.nuget
+
+# Built with no --target: the plain sandbox, as before.
+FROM sandbox

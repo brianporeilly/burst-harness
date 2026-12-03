@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [burst-harness, burst-harness-sandbox, burst-harness-gateway]
+        image: [burst-harness, burst-harness-sandbox, burst-harness-sandbox-dotnet, burst-harness-gateway]
         platform: [linux/amd64, linux/arm64]
         include:
           - image: burst-harness
@@ -38,6 +38,12 @@ jobs:
           - image: burst-harness-sandbox
             context: images/sandbox
             file: images/sandbox/Containerfile
+            target: sandbox
+          # The sandbox with .NET and Godot: the same Containerfile's last stage but one.
+          - image: burst-harness-sandbox-dotnet
+            context: images/sandbox
+            file: images/sandbox/Containerfile
+            target: dotnet
           - image: burst-harness-gateway
             context: gateway
             file: gateway/Containerfile
@@ -72,10 +78,14 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
+          target: ${{ matrix.target }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: REVISION=${{ steps.rev.outputs.sha }}
           outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          # The dotnet sandbox starts from the sandbox's layers: its cache too.
+          cache-from: |
+            type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+            type=gha,scope=burst-harness-sandbox-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
       - if: github.event_name != 'pull_request'
         run: |
@@ -101,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [burst-harness, burst-harness-sandbox, burst-harness-gateway]
+        image: [burst-harness, burst-harness-sandbox, burst-harness-sandbox-dotnet, burst-harness-gateway]
     steps:
       - uses: actions/download-artifact@v4
         with:
