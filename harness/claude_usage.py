@@ -87,6 +87,13 @@ class ClaudeUsage:
                              "status": now.get("status"), "resets": _when(now.get("resetsAt"))}
         return {**windows, "overage": self.last["overage"]}
 
+    def rejected(self) -> tuple[str, str | None] | None:
+        """The plan's window that is refusing calls now (status rejected) and when it resets, or None."""
+        for name, window in ((self.last or {}).get("windows") or {}).items():
+            if str(window.get("status") or "").lower() == "rejected":
+                return name, _when(window.get("resetsAt"))
+        return None
+
     def numbers(self) -> dict[str, Any]:
         """What goes into the lead's metrics beside its totals."""
         windows = [used.get("context_window") for used in self.models.values() if used.get("context_window")]
