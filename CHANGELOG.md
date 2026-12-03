@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.74.0 (2026-12-03)
+
+### Features
+
+- **tasks**: A Claude Code task's effort, passed to claude --effort
+  ([#94](https://github.com/brianporeilly/burst-harness/pull/94),
+  [`c3530a5`](https://github.com/brianporeilly/burst-harness/commit/c3530a5c51a06f38e8de38c02b26469d29348f67))
+
+
 ## v0.73.0 (2026-12-03)
 
 ### Features
