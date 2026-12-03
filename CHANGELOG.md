@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.71.0 (2026-12-03)
+
+### Features
+
+- **tasks**: A task's own forge credentials, and only its repo's forge's token
+  ([#90](https://github.com/brianporeilly/burst-harness/pull/90),
+  [`4dea201`](https://github.com/brianporeilly/burst-harness/commit/4dea201ed5ed1c4b191bcfdcb711d356c23b7eee))
+
+
 ## v0.70.0 (2026-11-29)
 
 ### Features
