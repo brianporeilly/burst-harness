@@ -5,6 +5,19 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.72.0 (2026-12-03)
+
+### Features
+
+- **images**: A sandbox with .NET and Godot (burst-harness-sandbox-dotnet)
+  ([#92](https://github.com/brianporeilly/burst-harness/pull/92),
+  [`57c6f80`](https://github.com/brianporeilly/burst-harness/commit/57c6f8010a690ce3bddce8136b6be66eba44634a))
+
+- **tasks**: A task's own warm pool on a cluster (task_pools)
+  ([#91](https://github.com/brianporeilly/burst-harness/pull/91),
+  [`538e8f0`](https://github.com/brianporeilly/burst-harness/commit/538e8f07262c8b08d182f22d2b1446672d4f528e))
+
+
 ## v0.71.0 (2026-12-03)
 
 ### Features
