@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.74.1 (2026-12-03)
+
+### Bug Fixes
+
+- **claude-code**: Pause at a plan limit, and give the agent a git identity
+  ([#95](https://github.com/brianporeilly/burst-harness/pull/95),
+  [`9b6ede8`](https://github.com/brianporeilly/burst-harness/commit/9b6ede8658bfd40e088ef398263e9cf91c3f899d))
+
+
 ## v0.74.0 (2026-12-03)
 
 ### Features
