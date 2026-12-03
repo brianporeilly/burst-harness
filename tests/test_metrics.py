@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from strands import Agent
 from strands.agent.conversation_manager import NullConversationManager
 from strands.types.exceptions import MaxTokensReachedException
@@ -74,6 +76,14 @@ def test_cut_off_replies_and_window_drops_are_counted():
     ChunkedWindow(window_size=20, per_turn=True).apply_management(held)
     assert metrics.of_agent(agent, "a-model", "openai")["window_drops"] == 0
     assert metrics._counted[held]["window_drops"] == 12
+
+
+def test_gemini_cost_counts_its_cached_input_at_its_own_price():
+    # Gemini's input count includes the cached prefix: 600k uncached at $1.50, 400k cached at $0.075, 100k out at $7.50.
+    usage = {"inputTokens": 1_000_000, "outputTokens": 100_000, "cacheReadInputTokens": 400_000}
+    assert metrics.cost(usage, "gemini-4-hydrogen", "gemini") == pytest.approx(0.9 + 0.03 + 0.75)
+    assert metrics.cost(usage, "gemini-4-neon", "gemini") == pytest.approx(1.8 + 0.06 + 1.5)
+    assert metrics.cost(usage, "gemini-other", "gemini") is None
 
 
 def test_cost_and_sums():

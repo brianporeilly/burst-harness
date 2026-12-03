@@ -2043,7 +2043,9 @@ providers report the missing extra to install rather than raising an import erro
 `GOOGLE_API_KEY` (or `GEMINI_API_KEY`; in the orchestrator, the Settings tab)
 and a Gemini model id (`--model gemini-...`: the default model is a Claude one,
 so a task or profile with provider gemini names its model). The image has its
-SDK. Its prices are not in the metrics, so `cost_usd` is null for it.
+SDK. `cost_usd` uses the paid tier's prices for `gemini-4-hydrogen` and
+`gemini-4-neon` (a free tier's calls cost nothing, so it overstates them), and
+is null for other Gemini models.
 
 For an Anthropic-compatible proxy that wants a short-lived bearer token rather than
 an API key, set `HARNESS_TOKEN_COMMAND` (stdout is the token, re-run to refresh)

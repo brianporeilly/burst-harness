@@ -43,13 +43,17 @@ from typing import Any
 
 METRICS_SCHEMA = 1
 
-# Approximate per-million-token input/output prices. Cache reads bill at ~0.1x input, writes at ~1.25x.
+# Approximate per-million-token prices: input, output, and cache reads where the provider prices them (else ~0.1x
+# input). Cache writes bill at ~1.25x input.
 PRICES = {
     "claude-opus-5": (5.0, 25.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-sonnet-5": (2.0, 10.0),
     "claude-haiku-4-5": (1.0, 5.0),
     "claude-fable-5-1": (10.0, 50.0),
+    # Gemini's paid tier.
+    "gemini-4-hydrogen": (1.5, 7.5, 0.075),
+    "gemini-4-neon": (3.0, 15.0, 0.15),
 }
 FREE = frozenset(("llamacpp",))  # a model run locally costs nothing per token
 
@@ -106,7 +110,8 @@ def cost(usage: dict[str, Any], model_id: str, provider: str) -> float | None:
     cache_write = usage.get("cacheWriteInputTokens", 0) or 0
     if provider not in CACHE_OUTSIDE_INPUT:
         inp = max(inp - cache_read, 0)  # the uncached part
-    return (inp * price[0] + cache_read * price[0] * 0.1 + cache_write * price[0] * 1.25 + out * price[1]) / 1e6
+    read = price[2] if len(price) > 2 else price[0] * 0.1
+    return (inp * price[0] + cache_read * read + cache_write * price[0] * 1.25 + out * price[1]) / 1e6
 
 
 def tokens(usage: dict[str, Any]) -> dict[str, int]:
