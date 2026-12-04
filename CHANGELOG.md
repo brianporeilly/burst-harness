@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.74.2 (2026-12-04)
+
+### Bug Fixes
+
+- **claude-code**: A turn ended on a background job carries on, and a failed review posts nothing
+  ([#96](https://github.com/brianporeilly/burst-harness/pull/96),
+  [`7067cfb`](https://github.com/brianporeilly/burst-harness/commit/7067cfbca400d5bbafb30f20705b0fef81628c68))
+
+
 ## v0.74.1 (2026-12-03)
 
 ### Bug Fixes
