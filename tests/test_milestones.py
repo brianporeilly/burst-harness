@@ -148,12 +148,12 @@ def test_finishing_is_checked_against_the_milestone_and_the_pr_written_from_the_
     assert terminal.finish(ctx, title="M1", body="M1.3 needs wasmtime, which the sandbox lacks.").endswith(
         "Opened PR: https://example.com/pr/2")
     body = opened[0]["body"]
-    assert body.startswith("## M1 — Simulation core (1 of 2 Accept items met)")
+    assert body.startswith("## M1 — Simulation core (1 of 2 Accept items met)\n\n> **Needs your answer, not "
+                           "just a merge.** Does a circular orbit look circular?\n")
     assert "### Plan changes: review these\n- D-002 — Plan change: Shorter build (M1, " in body
     assert "### Met\n- [x] M1.1 Energy drift under 0.1% over 200 orbits. — `cargo test energy` (2026-11-16)" in body
     assert "### Not met (the reasons are below)\n- [ ] M1.3 Determinism across native and WASM." in body
     assert "### Decisions\n- D-001 — Node for WASM (M1, " in body
-    assert "### For you to try\nDoes a circular orbit look circular?" in body
     assert "Docs changed: `docs/physics.md`" in body and body.endswith("M1.3 needs wasmtime, which the sandbox lacks.")
     assert ctx.plan_change == "item"
     # Finished with M1.3 not met: its line says so, and the PR that merging it accepts that.
@@ -180,7 +180,8 @@ def test_a_burst_ticks_its_milestone_and_says_so(tmp_path, origin, llama, capsys
     assert "aren't all ticked" in refused and "M1.3 Determinism" in refused
     assert "Every Accept item of this milestone is met" in json.dumps(requests[2]["messages"][-1])
     assert result["state"] == "pushed_no_pr"
-    assert result["project"] == {"milestone": "M1", "complete": True, "plan_change": "roadmap", "setup": False}
+    assert result["project"] == {"milestone": "M1", "complete": True, "plan_change": "roadmap", "setup": False,
+                                 "checkpoint": "Does a circular orbit look circular?"}
     assert result["metrics"]["criteria"] == {"ticked": 2, "total": 2}
     assert result["metrics"]["records"] == {"progress": 0, "decisions": 0, "plan_changes": 1, "backlog": 0, "ticks": 1}
 

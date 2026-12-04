@@ -85,7 +85,8 @@ def test_a_setup_round_writes_the_plan_and_is_held_to_the_check(tmp_path, origin
     assert "No PR yet: the plan doesn't pass the check" in refused and "M0 has no Accept items" in refused
     assert "PLAN.md passes: 2 milestones, 4 Accept items." in json.dumps(requests[6]["messages"][-1])
     assert result["state"] == "pushed_no_pr"
-    assert result["project"] == {"milestone": "M0", "complete": False, "plan_change": None, "setup": True}
+    assert result["project"] == {"milestone": "M0", "complete": False, "plan_change": None, "setup": True,
+                                 "checkpoint": None}
     files = git(origin, "ls-tree", "-r", "--name-only", "harness/orbit")
     assert "PLAN.md" in files and "PROGRESS.md" in files and "docs/tasks" not in files
     assert git(origin, "show", "harness/orbit:docs/000-foundation.md").startswith("> Superseded by PLAN.md on ")
