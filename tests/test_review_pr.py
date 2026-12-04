@@ -90,6 +90,22 @@ def test_a_profile_reviews_the_pr_read_only(tmp_path, origin, pushed, comments, 
     assert "VERDICT: REQUEST_CHANGES" in json.dumps(requests[0]["messages"])  # a profile is told the rules too
 
 
+def test_a_profile_review_that_fails_posts_nothing(tmp_path, origin, pushed, comments, monkeypatch, capsys):
+    """A reviewer out of credit had its error posted on the PR as its review."""
+    from .test_agents import DEAD
+
+    # What the delegate tool reports for a model call that raised (agent.delegate_function).
+    monkeypatch.setattr(review, "run", lambda ctx, name, brief="": f"{name} failed: EventLoopException: no credit")
+    scenario = tmp_path / "scenario.toml"
+    scenario.write_text(f'[agents.reviewer]\nprovider = "llamacpp"\nbase_url = "{DEAD}"\nmodel_id = "r"\n'
+                        'use_for = "reviewing"\n')
+    with pytest.raises(SystemExit, match="The review failed, and nothing was posted: reviewer failed:"):
+        cli.main(["--config", str(scenario), "--repo-url", str(origin), "--repo", str(tmp_path / "w"),
+                  "review", "t1", "--pr", PR, "--by", "reviewer"])
+    assert not comments  # nothing posted, as a review or a comment
+    assert _result(capsys.readouterr().out)["state"] == "error"  # the orchestrator's review failed: the loop stops
+
+
 def test_a_comment_that_cant_be_posted_is_said_and_the_findings_kept(tmp_path, origin, pushed, fake_claude,  # noqa: F811
                                                                       monkeypatch, capsys):
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")

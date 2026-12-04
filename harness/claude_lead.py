@@ -48,6 +48,8 @@ class TargetTransport(Transport):
         self.argv, self.on_line = argv, on_line
         self.process: Process | None = None
         self.returncode: int | None = None
+        # The harness stopped it, its turn over (close): an end of turn, not a failure of claude's.
+        self.stopped = False
 
     async def connect(self) -> None:
         # stderr passes straight through, as in the engine's runs without the SDK.
@@ -90,7 +92,9 @@ class TargetTransport(Transport):
         with anyio.move_on_after(CLOSE_WAIT):
             self.returncode = await self.process.wait()
             return
-        print(f"! claude did not exit {CLOSE_WAIT}s after its input ended; stopping it.", file=sys.stderr)
+        print(f"! claude did not exit {CLOSE_WAIT}s after its input ended (its turn is over); stopping it.",
+              file=sys.stderr)
+        self.stopped = True
         self.process.kill()
         with anyio.move_on_after(5):
             self.returncode = await self.process.wait()
@@ -128,4 +132,6 @@ async def _session(argv: list[str], prompt: str, on_line: Callable[[str], None],
         if not isinstance(err, ProcessError):  # claude's own exit is told by its status
             print(f"! Claude Code session failed: {type(err).__name__}: {err}", file=sys.stderr)
         return transport.returncode or 1
-    return transport.returncode or 0
+    # Stopped once its turn was over (waiting on a background job, say): the turn ended, and the engine goes on as
+    # after any turn, asking for the outcome if none was written. Not "claude failed", which ended the burst.
+    return 0 if transport.stopped else transport.returncode or 0
