@@ -267,7 +267,8 @@ answers, to check first). Each finding is **blocking** (an Accept item unmet or
 untested, a bug, a broken rule of the plan, work from a later milestone) or a
 **nit**, and the review ends with a verdict: approve when nothing is blocking,
 request changes when something is. Its limits are `pr_review_max_minutes`
-(default 30) and `pr_review_max_calls` (default 60).
+(default 30) and `pr_review_max_calls` (default 60). A profile whose model
+call fails (unreachable, out of credit) fails the review and posts nothing.
 
 It's posted as a review by the forge's **reviewer**, another user than the one
 opening PRs (a forge doesn't let a PR's author approve it):
@@ -1820,7 +1821,11 @@ commit, push, PR, release — is the same.
   pause, or abandon — the shapes are in its instructions); the harness applies it
   exactly as the Strands terminal tools would, and asks again (up to
   `max_fixup_attempts`) if it is missing or invalid. A failing `claude` (not logged
-  in, API down) ends the run rather than being retried.
+  in, API down) ends the run rather than being retried. With `delegate_to`, the
+  session ends with Claude's turn: a `claude` that doesn't exit 30 seconds
+  after it (waiting on a background job, say) is stopped, and asked for its
+  outcome like any turn that ended without one. Claude is told not to end a
+  turn waiting on a background job.
 - **Plan limits.** When a subscription's limit window refuses Claude's calls
   (its `status` is `rejected`), the burst pauses at once, its work committed
   and pushed. `said.plan_limit` gives the window and when it `resets`, so you

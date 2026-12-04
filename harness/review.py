@@ -203,7 +203,10 @@ def of_pr(ctx: Any, pr: str, by: str = "") -> tuple[str, str]:
         earlier = []
     brief = pr_brief(ctx, pr, earlier)
     if by:
-        return run(ctx, by, brief=brief + "\n\n" + PR_SYSTEM), by
+        findings = run(ctx, by, brief=brief + "\n\n" + PR_SYSTEM)
+        if findings.startswith((f"{by} failed:", f"{by} stopped:")):  # its model unreachable, out of credit...
+            raise ValueError(f"The review failed, and nothing was posted: {findings}")
+        return findings, by
     from .claude_code import ClaudeCodeEngine
 
     if ctx.cfg.engine != "claude-code":

@@ -17,7 +17,7 @@ from .test_agents import DEAD
 from .test_cli import _args
 
 FAKE = r'''#!PYTHON
-import json, os, sys
+import json, os, sys, time
 with open(os.environ["FAKE_CLAUDE_LOG"], "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
 mode = os.environ.get("FAKE_CLAUDE_MODE", "delegate")
@@ -34,6 +34,12 @@ while (message := read()) is not None:
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
                                                        "response": {}}})
     elif message["type"] == "user":
+        if mode == "linger" and "--continue" not in sys.argv:
+            # Its turn ends waiting on a background job, and it stays alive for it, its input closed or not.
+            emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "total_cost_usd": 0.01,
+                  "duration_ms": 1, "duration_api_ms": 1, "session_id": "s", "usage": {}})
+            time.sleep(60)
+            sys.exit(0)
         def mcp(n, method, params):
             # As Claude Code does it: a JSON-RPC message for the driver's server, in a control request.
             emit({"type": "control_request", "request_id": f"m{n}", "request": {
@@ -135,6 +141,21 @@ def test_a_claude_that_fails_before_its_session_starts_is_not_retried(origin, tm
     ctx, _ = _start(origin, tmp_path)
     assert len(fake_claude()) == 1 and ctx.terminal is None
     assert "claude exited with status 1; not retrying." in capsys.readouterr().err
+
+
+def test_a_claude_stopped_after_its_turn_is_asked_for_its_outcome_not_failed(origin, tmp_path, fake_claude, helper,
+                                                                            monkeypatch, capsys):
+    """A burst ended failed: Claude Code waited on its background job after its turn, and was killed."""
+    from harness import claude_lead
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "linger")
+    monkeypatch.setattr(claude_lead, "CLOSE_WAIT", 1)
+    ctx, _ = _start(origin, tmp_path)
+    first, then = fake_claude()
+    assert "--continue" not in first and "--continue" in then  # asked again, for its outcome
+    assert ctx.terminal == "paused" and "the sky is green" in ctx.said["summary"]
+    err = capsys.readouterr().err
+    assert "its turn is over); stopping it." in err and "not retrying" not in err
 
 
 def test_without_delegate_to_claude_is_run_as_before(origin, tmp_path, fake_claude, helper, monkeypatch):
