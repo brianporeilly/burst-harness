@@ -90,7 +90,7 @@ from harness import agents, ask, credentials, egress, forge, git, job, models, r
 from harness.config import HarnessConfig
 from harness.gateway_control import Gateway, GatewayError
 
-from .backend import SpecError, check_model, model_choice, model_settings, task_providers
+from .backend import EFFORTS, SpecError, check_model, model_choice, model_settings, task_providers
 from .jobs import OUTPUT, _iso, _tail, json_file
 from .launch import REPO, Launched, LaunchError, Subprocess, granted
 from .mcp_servers import McpServersError, McpServerStore
@@ -485,23 +485,29 @@ class TaskRunner:
         return _summary(self._read(slug))
 
     def _reviewer(self, raw: dict[str, Any]) -> dict[str, str]:
-        """Who reviews: {"profile": NAME}, or {"model": ID} (Claude Code; "" for its default)."""
+        """Who reviews: {"profile": NAME}, or {"model": ID} (Claude Code; "" for its default), with Claude Code's
+        `effort` (`claude --effort`) when given."""
         profile = str(raw.get("profile") or "").strip()
         model = str(raw.get("model") or "").strip()
+        effort = str(raw.get("effort") or "").strip()
         if profile and model:
             raise TasksError("Give a profile or a model, not both.")
+        if effort and profile:
+            raise TasksError("effort is Claude Code's: a profile's reviews use the profile's own settings.")
+        if effort and effort not in EFFORTS:
+            raise TasksError(f"effort is one of {', '.join(EFFORTS)}.")
         if model and (len(model) > MODEL_CHARS or any(c.isspace() for c in model)):
             raise TasksError("model is a model's id, such as claude-sonnet-5-5.")
         if profile and profile not in (self.profiles.profiles() if self.profiles is not None else self.base.agents):
             raise TasksError(f"No profile named {profile}.")
-        return {"profile": profile} if profile else {"model": model}
+        return {"profile": profile} if profile else {"model": model, **({"effort": effort} if effort else {})}
 
     def _auto_review(self, raw: Any) -> dict[str, Any] | None:
         """A task's review loop as asked for: None (off), or its reviewer and max_cycles."""
         if not raw:
             return None
         if not isinstance(raw, dict):
-            raise TasksError("auto_review is {model or profile, max_cycles}, or nothing.")
+            raise TasksError("auto_review is {model (and effort) or profile, max_cycles}, or nothing.")
         try:
             given = raw.get("max_cycles")
             cycles = AUTO_REVIEW_CYCLES if given in (None, "") else int(given)
@@ -912,6 +918,7 @@ class TaskRunner:
             argv += ["--base-branch", record["base_branch"]]
         if review and (replay := review.get("replay")):  # in a fresh sandbox; no branch of the task's
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
+                           *(["--effort", review["effort"]] if review.get("effort") else []),
                            "review", record["slug"], "--replay", "--base", replay["base"], "--head", replay["head"],
                            *(["--pr", replay["pr"]] if replay.get("pr") else []),
                            *([f"--instructions={replay['instructions']}"] if replay.get("instructions") else []),
@@ -921,6 +928,7 @@ class TaskRunner:
                            *(["--by", review["profile"]] if review.get("profile") else [])]
         if review:  # in a fresh sandbox, not the one the task's last burst kept
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
+                           *(["--effort", review["effort"]] if review.get("effort") else []),
                            "review", record["slug"], "--pr", record["pr"],
                            *(["--branch", record["branch"]] if record.get("branch") else []),
                            *(["--by", review["profile"]] if review.get("profile") else [])]
