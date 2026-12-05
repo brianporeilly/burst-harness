@@ -513,7 +513,10 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
     print("HARNESS_RESULT " + json.dumps({**result, "transcript": str(path) if path else None}))
 
 
-def _cut(value: object) -> str:
+def _cut(value: object) -> Any:
+    """A said value, its texts cut to SAID_LIMIT: a dict stays one (said.plan_limit, said.replay)."""
+    if isinstance(value, dict):
+        return {str(key): None if item is None else _cut(item) for key, item in value.items()}
     text = str(value)
     return text if len(text) <= SAID_LIMIT else text[:SAID_LIMIT] + " [...]"
 
@@ -779,18 +782,32 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_review(args: argparse.Namespace) -> int:
     """Review an open PR with a fresh context (review.of_pr), read-only on its branch, and post it: as a review by
-    the forge's reviewer with its verdict, or as a comment when there is none. Nothing is committed or pushed."""
+    the forge's reviewer with its verdict, or as a comment when there is none. Nothing is committed or pushed.
+
+    --replay reviews a change as it stood, from --base to --head (a PR's merge base and its head then), with the
+    same brief but nothing said on the PR, and posts nothing: the findings and verdict are in HARNESS_RESULT, to
+    compare reviewers on changes whose review is already known."""
+    if args.replay:
+        for name in ("base", "head"):
+            if not SHA.fullmatch(getattr(args, name) or ""):
+                raise SystemExit(f"--replay needs --{name}, a commit's id (7 to 40 hex digits).")
+    elif not args.pr:
+        raise SystemExit("harness review needs --pr, the PR's URL (or --replay with --base and --head).")
+
     def body(ctx: HarnessContext) -> str | None:
         cfg = ctx.cfg
-        if not git.remote_has_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth):
-            raise SystemExit(f"{ctx.branch} is not on {cfg.remote}: nothing to review.")
-        print(git.sync_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth))
+        if args.replay:
+            replay = _replay_checkout(ctx, args.base, args.head)
+        else:
+            if not git.remote_has_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth):
+                raise SystemExit(f"{ctx.branch} is not on {cfg.remote}: nothing to review.")
+            print(git.sync_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth))
         ctx.cfg = replace(cfg, review_max_minutes=cfg.pr_review_max_minutes, review_max_calls=cfg.pr_review_max_calls,
                           max_model_calls=cfg.pr_review_max_calls, max_burst_minutes=cfg.pr_review_max_minutes,
                           max_cost_usd=0.0)
         ctx.project = project.is_project(ctx.target)  # the brief carries the milestone, not a task document
         try:
-            findings, by = review.of_pr(ctx, args.pr, args.by or "")
+            findings, by = review.of_pr(ctx, args.pr or "", args.by or "", replay=args.replay)
         except ValueError as err:
             raise SystemExit(str(err)) from err
         finally:
@@ -798,6 +815,10 @@ def cmd_review(args: argparse.Namespace) -> int:
         print("\n" + findings)
         said, text = review.verdict(findings)
         ctx.terminal, ctx.said = "reviewed", {"review": text, "by": by, "verdict": said}
+        if args.replay:
+            ctx.said["replay"] = {**replay, "pr": args.pr or None}
+            print(f"\nReplayed ({said.replace('_', ' ')}): nothing was posted.")
+            return None
         body = review.pr_comment(by, text, said)
         try:  # as the forge's reviewer, who can approve or request changes
             if posted := git.review_pr(args.pr, said, body, ctx.cfg):
@@ -816,6 +837,33 @@ def cmd_review(args: argparse.Namespace) -> int:
         return None
 
     return _session(args, body)
+
+
+SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def _replay_checkout(ctx: HarnessContext, base: str, head: str) -> dict[str, str]:
+    """Check out `head`, detached, with the remote's base branch set to `base` in this clone alone: the brief, and
+    any git command the reviewer runs, then see the change as it stood. A merged PR's head may be on no branch any
+    more, so a forge's PR heads are fetched too (refs/pull/N/head)."""
+    target, cfg = ctx.target, ctx.cfg
+    git.run(target, "fetch", "--quiet", cfg.remote, f"+refs/pull/*/head:refs/remotes/{cfg.remote}/pull/*",
+            check=False, auth=ctx.auth)
+    found = {}
+    for name, sha in (("base", base), ("head", head)):
+        full = git.run(target, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False)
+        if not full and len(sha) == 40:
+            git.run(target, "fetch", "--quiet", cfg.remote, sha, check=False, auth=ctx.auth)
+            full = git.run(target, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False)
+        if not full:
+            raise SystemExit(f"The {name} commit {sha} is not in {cfg.remote} (on a branch, or a PR's head): "
+                             "nothing to replay.")
+        found[name] = full
+    git.run(target, "checkout", "--quiet", "--detach", found["head"])
+    git.run(target, "update-ref", f"refs/remotes/{cfg.remote}/{cfg.base_branch}", found["base"])
+    print(f"Replaying the change at {found['head'][:12]} against {found['base'][:12]} "
+          f"(as {cfg.remote}/{cfg.base_branch}): nothing will be posted.")
+    return found
 
 
 def cmd_chat(args: argparse.Namespace) -> int:
@@ -1267,9 +1315,13 @@ def main(argv: list[str] | None = None) -> int:
                                        "forge's reviewer, approving or requesting changes (a comment without a "
                                        "reviewer token): with --by a profile, or with engine=claude-code (--model).")
     rv.add_argument("slug")
-    rv.add_argument("--pr", required=True, help="The PR's URL.")
+    rv.add_argument("--pr", help="The PR's URL. With --replay, only named in the brief.")
     rv.add_argument("--branch", help="The PR's branch (default: the branch prefix and the slug).")
     rv.add_argument("--by", help="A profile ([agents.NAME]) to review with, rather than Claude Code.")
+    rv.add_argument("--replay", action="store_true", help="Review the change from --base to --head as it stood, "
+                                                          "without what was said on the PR, and post nothing.")
+    rv.add_argument("--base", help="With --replay: the commit the change is against (the PR's merge base).")
+    rv.add_argument("--head", help="With --replay: the change's commit (the PR's head when it was reviewed).")
     rv.set_defaults(func=cmd_review)
 
     chat = sub.add_parser("chat", help="Drive a task interactively, starting it if needed.")

@@ -286,6 +286,23 @@ control (`POST /api/tasks/SLUG/review`, with `{"model": ...}` or
 its own with its findings, verdict and a link to the review, and leaves the task's
 state as it was.
 
+**Replaying a review.** To compare reviewers on changes whose review is
+already known, `harness review SLUG --replay --base SHA --head SHA [--pr URL]
+[--by PROFILE]` reviews a change as it stood: the repo's `--head` commit,
+against `--base` (the PR's merge base), even after the PR was merged and its
+branch deleted (a forge keeps a PR's head as `refs/pull/N/head`). The base
+stands in for the remote's base branch in that clone alone, so the reviewer
+gets the brief a PR's review gets, word for word, but none of what was said on
+the PR (which would include the review being replayed). Nothing is posted:
+`said` has the findings, the verdict, and `replay` (`base`, `head`, `pr`), and
+a profile's numbers are in `delegated`, as for any review. In the orchestrator,
+`POST /api/tasks/SLUG/replay` with `{"base", "head"}`, `{"profile": ...}` or
+`{"model": ...}`, and `"pr"` if you want it named, replays one in the task's
+repo, with its credentials and pool, for any task that isn't running, its PR
+merged or not. A replay gets no reviewer token, takes no part in the review
+loop, isn't told in Slack, and leaves the task as it was. It shows as a burst
+of its own.
+
 On Forgejo, the reviewer is a user of its own (say `review-bot`) with **write**
 access to the repo: an approval from a user who can only read is shown but
 doesn't count for the branch rules. Its token needs the `write:repository`

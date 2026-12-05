@@ -228,3 +228,57 @@ def test_reviews_go_to_the_prs_forge_as_its_reviewer(monkeypatch):
     assert git.review_pr(PR, "approve", "Fine.", cfg) == PR + "#r"
     assert said == [(["api", "repos/o/r/pulls/7/reviews", "-f", "event=APPROVE", "-f", "body=Fine.",
                       "--jq", ".html_url"], "gh-reviewer")]
+
+
+def test_a_replay_reviews_a_merged_change_as_it_stood_and_posts_nothing(tmp_path, origin, pushed, fake_claude,  # noqa: F811
+                                                                         earlier, monkeypatch, capsys):
+    """For comparing reviewers: the PR's head when it was reviewed, against its base then, after the PR was merged,
+    its branch deleted and main moved on. The same brief, without what was said on the PR (the review being
+    replayed among it), and nothing posted."""
+    base = sh_git(origin, "rev-parse", "main").strip()
+    work = tmp_path / "later"
+    sh_git(tmp_path, "clone", "-q", str(origin), str(work))
+    sh_git(work, "checkout", "-q", "harness/t1")
+    (work / "f.py").write_text("def f():\n    return 2\n")  # the fix the review asked for
+    sh_git(work, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qam", "fix f")
+    sh_git(work, "push", "-q", "origin", "harness/t1")
+    sh_git(origin, "update-ref", "refs/pull/7/head", "harness/t1")  # as a forge keeps a PR's head
+    sh_git(origin, "update-ref", "refs/heads/main", "harness/t1")  # merged
+    sh_git(origin, "branch", "-q", "-D", "harness/t1")  # and its branch deleted
+    earlier.append({"who": "reviewer", "when": "then", "text": "f returns 1, not 2: blocking."})
+
+    def no_posting(*args, **kwargs):
+        raise AssertionError("a replay posts nothing")
+
+    monkeypatch.setattr(git, "review_pr", no_posting)
+    monkeypatch.setattr(git, "comment_pr", no_posting)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")
+    monkeypatch.setenv("FAKE_CLAUDE_REPLY", "1. f.py:2 returns 1; the task asks for 2.\n\nVERDICT: REQUEST_CHANGES")
+    code = cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code",
+                     "--model", "claude-sonnet-5-5", "review", "t1", "--replay", "--base", base[:10],
+                     "--head", pushed, "--pr", PR])
+    out = capsys.readouterr().out
+    result = _result(out)
+    assert code == cli.EXIT_DONE and result["state"] == "reviewed"
+    assert result["said"] == {"review": "1. f.py:2 returns 1; the task asks for 2.", "verdict": "request_changes",
+                              "by": "Claude Code (claude-sonnet-5-5)",
+                              "replay": {"base": base, "head": pushed, "pr": PR}}
+    assert "nothing was posted" in out
+    [argv] = fake_claude()
+    prompt = argv[argv.index("-p") + 1]
+    assert prompt.startswith(f"Review pull request {PR}: the change on this branch, against origin/main.")
+    assert "return 1" in prompt and "return 2" not in prompt  # the change as it stood, against its base then
+    assert "blocking" not in prompt.split("<earlier>")[0] and "<earlier>" not in prompt  # nothing said on the PR
+    assert sh_git(origin, "rev-parse", "main").strip() != base  # origin as it was: only this clone's ref moved
+
+
+def test_a_replay_needs_its_commits(tmp_path, origin, pushed, comments, capsys):
+    with pytest.raises(SystemExit, match="--replay needs --base"):
+        cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "review", "t1", "--replay",
+                  "--head", pushed])
+    with pytest.raises(SystemExit, match="needs --pr"):
+        cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "review", "t1"])
+    with pytest.raises(SystemExit, match="The head commit 1234567 is not in origin"):
+        cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code",
+                  "review", "t1", "--replay", "--base", pushed, "--head", "1234567"])
+    assert comments == []

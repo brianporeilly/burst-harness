@@ -140,6 +140,8 @@ def run(ctx: Any, name: str, *, brief: str = "") -> str:
 # it as review (cli._review_feedback), to address or answer.
 PR_HEAD = ("Review pull request {pr}: the change on this branch, against {base}. You are read-only: change "
            "nothing, commit nothing.")
+REPLAY_HEAD = ("Review the change checked out here, against {base}. You are read-only: change nothing, commit "
+               "nothing.")
 PR_SYSTEM = """You are reviewing a pull request another agent wrote, with a fresh view of it. You are read-only: \
 don't edit files, commit or push. Your last reply is posted on the PR as the review, so make it the findings alone, \
 in Markdown, most serious first, each marked **blocking** or **nit**.
@@ -179,7 +181,8 @@ def pr_brief(ctx: Any, pr: str, earlier: list[dict[str, str]] | None = None) -> 
     """The brief for a review of an open PR: _brief's, about the PR rather than a change before one, with what
     was said on the PR before (git.feedback's), newest kept when there is too much."""
     first, _, rest = _brief(ctx).partition("\n")
-    brief = PR_HEAD.format(pr=pr, base=f"{ctx.cfg.remote}/{ctx.cfg.base_branch}") + "\n" + rest
+    base = f"{ctx.cfg.remote}/{ctx.cfg.base_branch}"
+    brief = (PR_HEAD.format(pr=pr, base=base) if pr else REPLAY_HEAD.format(base=base)) + "\n" + rest
     lines: list[str] = []
     size = 0
     for item in reversed(earlier or []):
@@ -193,14 +196,16 @@ def pr_brief(ctx: Any, pr: str, earlier: list[dict[str, str]] | None = None) -> 
     return brief + (PR_EARLIER.format(earlier="\n".join(reversed(lines))) if lines else "")
 
 
-def of_pr(ctx: Any, pr: str, by: str = "") -> tuple[str, str]:
+def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False) -> tuple[str, str]:
     """Review an open PR: profile `by` (read-only, as a delegate), or with none, the run's Claude Code. Its
-    findings, and who gave them."""
-    try:
-        earlier = git.feedback(pr, ctx.cfg)
-    except git.GitError as err:
-        print(f"! Could not read what was said on {pr} before: {err}", file=sys.stderr)
-        earlier = []
+    findings, and who gave them. A `replay` (cli.cmd_review) has the same brief but nothing of what was said on
+    the PR, which may include the review being replayed; `pr`, if given, is only named."""
+    earlier: list[dict[str, str]] = []
+    if not replay:
+        try:
+            earlier = git.feedback(pr, ctx.cfg)
+        except git.GitError as err:
+            print(f"! Could not read what was said on {pr} before: {err}", file=sys.stderr)
     brief = pr_brief(ctx, pr, earlier)
     if by:
         findings = run(ctx, by, brief=brief + "\n\n" + PR_SYSTEM)
