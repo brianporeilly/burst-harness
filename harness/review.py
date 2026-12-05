@@ -31,10 +31,7 @@ BRIEF = """Review this change before it becomes a pull request. You are read-onl
 around it, and look things up in the sources. You have about {minutes} minutes and {calls} model calls; you will \
 be told when you are nearly out, and should then report what you have.
 
-Look for bugs, requirements in the task's record (below) the change misses, Accept items ticked as met that \
-the change doesn't back up, behaviour it adds or changes that no documentation describes, claims the work doesn't back up, and \
-risky or unrelated changes. Report the findings that matter, most serious first, each with where (file:line) \
-and why; at most ten. Skip style nits. If there is nothing worth changing, reply with exactly {nothing}.
+{ask}
 
 <task-document>
 {doc}
@@ -46,6 +43,17 @@ Files changed (git status --short):
 <diff against {base}>
 {diff}
 </diff>"""
+ASK = """Look for bugs, requirements in the task's record (below) the change misses, Accept items ticked as met that \
+the change doesn't back up, behaviour it adds or changes that no documentation describes, claims the work doesn't back up, and \
+risky or unrelated changes. Report the findings that matter, most serious first, each with where (file:line) \
+and why; at most ten. Skip style nits. If there is nothing worth changing, reply with exactly {nothing}."""
+# A replay's own instructions (harness review --instructions) take the place of ASK and PR_SYSTEM.
+ASKED = """Your instructions for this review follow; where anything above or below differs, they win.
+
+<instructions>
+{instructions}
+</instructions>"""
+LEFT_OUT = "\n(Left out of this list and the diff, though you can read them: {paths}.)"
 
 GIVEN = """No PR yet: {name} reviewed the change first. Your work so far is committed to the branch. Address the findings you agree with; \
 for any you don't, say why in the PR body. Then finish again: the PR opens then, with this review in its body.
@@ -65,12 +73,15 @@ class ReviewGiven(ValueError):
     """The review's findings, refusing the first finish for the lead to address."""
 
 
-def _brief(ctx: Any) -> str:
+def _brief(ctx: Any, *, ask: str = "", exclude: tuple[str, ...] = ()) -> str:
+    """The brief: what to look for (`ask`, ASK's unless given), the task's record, and the change, but for the
+    paths `exclude` names (git glob pathspecs: Cargo.lock, docs/vendor/, **/*.png)."""
     cfg, target = ctx.cfg, ctx.target
     base = f"{cfg.remote}/{cfg.base_branch}"
     since = git.run(target, "merge-base", base, "HEAD", check=False) or base
-    diff = git.run(target, "diff", since, check=False)  # what is committed and what isn't, tracked files
-    for path in git.run(target, "ls-files", "--others", "--exclude-standard", check=False).splitlines():
+    paths = ["--", ".", *(f":(exclude,glob){path}" for path in exclude)] if exclude else []
+    diff = git.run(target, "diff", since, *paths, check=False)  # what is committed and what isn't, tracked files
+    for path in git.run(target, "ls-files", "--others", "--exclude-standard", *paths, check=False).splitlines():
         if len(diff) > DIFF_CHARS:
             break
         diff += "\n" + git.run(target, "diff", "--no-index", "--", "/dev/null", path, check=False)  # a new file
@@ -83,9 +94,11 @@ def _brief(ctx: Any) -> str:
         doc = ctx.target.read_file(state.doc_relpath(cfg, ctx.slug)) or ""
     checked = (f"The repo's check (`{cfg.check_command.strip()}`) has already passed on this change: don't run "
                "it, or the tests, again. " if cfg.check_command.strip() else "")
-    return BRIEF.format(nothing=NOTHING, checked=checked, minutes=cfg.review_max_minutes, calls=cfg.review_max_calls,
-                        doc=doc.strip() or "(none)",
-                        status=git.run(target, "status", "--short", check=False) or "(none)",
+    status = git.run(target, "status", "--short", *paths, check=False) or "(none)"
+    if exclude:
+        status += LEFT_OUT.format(paths=", ".join(exclude))
+    return BRIEF.format(checked=checked, minutes=cfg.review_max_minutes, calls=cfg.review_max_calls,
+                        ask=ask or ASK.format(nothing=NOTHING), doc=doc.strip() or "(none)", status=status,
                         base=base, diff=diff or "(empty)")
 
 
@@ -158,6 +171,9 @@ change your mind, write **still blocking** on it.
 
 End the reply with a line of its own: `VERDICT: APPROVE` when nothing is blocking, `VERDICT: REQUEST_CHANGES` \
 when something is."""
+# With a replay's own instructions: nothing is posted, and the instructions say what the reply is.
+REPLAY_SYSTEM = """You are reviewing a change another agent wrote, with a fresh view of it. You are read-only: \
+don't edit files, commit or push. Your last reply is the review: give it in the form your instructions ask for."""
 PR_EARLIER = """
 
 Earlier on this PR, oldest first: your own earlier reviews are among them, and the author's answers. Check first \
@@ -177,10 +193,11 @@ VERDICT_LINE = re.compile(r"^[*_`>\s]*VERDICT\s*:?[*_`\s]*(APPROVE|REQUEST[_ ]CH
 VERDICTS = ("approve", "request_changes", "comment")
 
 
-def pr_brief(ctx: Any, pr: str, earlier: list[dict[str, str]] | None = None) -> str:
+def pr_brief(ctx: Any, pr: str, earlier: list[dict[str, str]] | None = None, *, ask: str = "",
+             exclude: tuple[str, ...] = ()) -> str:
     """The brief for a review of an open PR: _brief's, about the PR rather than a change before one, with what
     was said on the PR before (git.feedback's), newest kept when there is too much."""
-    first, _, rest = _brief(ctx).partition("\n")
+    first, _, rest = _brief(ctx, ask=ask, exclude=exclude).partition("\n")
     base = f"{ctx.cfg.remote}/{ctx.cfg.base_branch}"
     brief = (PR_HEAD.format(pr=pr, base=base) if pr else REPLAY_HEAD.format(base=base)) + "\n" + rest
     lines: list[str] = []
@@ -196,19 +213,24 @@ def pr_brief(ctx: Any, pr: str, earlier: list[dict[str, str]] | None = None) -> 
     return brief + (PR_EARLIER.format(earlier="\n".join(reversed(lines))) if lines else "")
 
 
-def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False) -> tuple[str, str]:
+def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False, instructions: str = "",
+          exclude: tuple[str, ...] = ()) -> tuple[str, str]:
     """Review an open PR: profile `by` (read-only, as a delegate), or with none, the run's Claude Code. Its
     findings, and who gave them. A `replay` (cli.cmd_review) has the same brief but nothing of what was said on
-    the PR, which may include the review being replayed; `pr`, if given, is only named."""
+    the PR, which may include the review being replayed; `pr`, if given, is only named. `instructions`, a
+    replay's own, take the place of what to look for and PR_SYSTEM's form; `exclude` leaves paths out of the
+    brief's diff."""
     earlier: list[dict[str, str]] = []
     if not replay:
         try:
             earlier = git.feedback(pr, ctx.cfg)
         except git.GitError as err:
             print(f"! Could not read what was said on {pr} before: {err}", file=sys.stderr)
-    brief = pr_brief(ctx, pr, earlier)
+    asked = ASKED.format(instructions=instructions.strip()) if instructions.strip() else ""
+    brief = pr_brief(ctx, pr, earlier, ask=asked, exclude=exclude)
+    system = REPLAY_SYSTEM if asked else PR_SYSTEM
     if by:
-        findings = run(ctx, by, brief=brief + "\n\n" + PR_SYSTEM)
+        findings = run(ctx, by, brief=brief + "\n\n" + system)
         if findings.startswith((f"{by} failed:", f"{by} stopped:")):  # its model unreachable, out of credit...
             raise ValueError(f"The review failed, and nothing was posted: {findings}")
         return findings, by
@@ -222,7 +244,7 @@ def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False) -> tuple[str
           f"{ctx.cfg.max_model_calls} model calls).", flush=True)
     engine.prepare()
     try:
-        findings = engine.ask(brief, PR_SYSTEM)
+        findings = engine.ask(brief, system)
         engine.report()
     finally:
         engine.cleanup()

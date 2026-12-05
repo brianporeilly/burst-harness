@@ -303,6 +303,23 @@ merged or not. A replay gets no reviewer token, takes no part in the review
 loop, isn't told in Slack, and leaves the task as it was. It shows as a burst
 of its own.
 
+A replay can also review to a form of its own, such as a whole repo scored
+against criteria, rather than a PR's findings and verdict.
+- `--instructions TEXT` (`"instructions"` in the API, at most 20,000
+  characters) replaces what the brief asks the reviewer to look for and the form
+  of its reply. Its system prompt then says only that it is read-only and that
+  its last reply is the review. The brief keeps its head, the task's record, the
+  changed files and the diff.
+- `--exclude PATHSPEC`, repeatable (`"exclude"`, a list), leaves paths out of
+  the brief's file list and diff. These are git glob pathspecs: `Cargo.lock` is
+  only the top one, `**/Cargo.lock` every one, and `docs/vendor/` a directory.
+  The reviewer can still read them.
+- `--max-minutes` and `--max-calls` (`"max_minutes"` up to 240, `"max_calls"` up
+  to 500) take the place of `pr_review_max_minutes` and `pr_review_max_calls`.
+
+A review's text in `said` is kept up to 16,000 characters; other `said` texts
+are kept up to 2,000. A profile's report is cut at 12,000 characters.
+
 On Forgejo, the reviewer is a user of its own (say `review-bot`) with **write**
 access to the repo: an approval from a user who can only read is shown but
 doesn't count for the branch rules. Its token needs the `write:repository`

@@ -282,3 +282,49 @@ def test_a_replay_needs_its_commits(tmp_path, origin, pushed, comments, capsys):
         cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code",
                   "review", "t1", "--replay", "--base", pushed, "--head", "1234567"])
     assert comments == []
+
+
+def test_a_replay_can_have_its_own_instructions_leave_paths_out_and_take_longer(tmp_path, origin, pushed,
+                                                                                fake_claude, monkeypatch, capsys):  # noqa: F811
+    """A review of a whole repo, scored to a form of its own: its instructions in place of the harness's (findings,
+    then a verdict), vendored paths left out of the brief's diff, limits of its own, and all of its reply kept."""
+    base = sh_git(origin, "rev-parse", "main").strip()
+    work = tmp_path / "later"
+    sh_git(tmp_path, "clone", "-q", str(origin), str(work))
+    sh_git(work, "checkout", "-q", "harness/t1")
+    (work / "docs" / "vendor").mkdir(parents=True)
+    (work / "docs" / "vendor" / "api.md").write_text("VENDORED TEXT\n")
+    (work / "Cargo.lock").write_text("LOCKED\n")
+    sh_git(work, "add", ".")
+    sh_git(work, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "vendor")
+    sh_git(work, "push", "-q", "origin", "harness/t1")
+    head = sh_git(origin, "rev-parse", "harness/t1").strip()
+    report = "| criterion | score |\n" + "| x | 4 |\n" * 400  # longer than other said texts may be
+    monkeypatch.setattr(git, "review_pr", lambda *a, **k: pytest.fail("a replay posts nothing"))
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")
+    monkeypatch.setenv("FAKE_CLAUDE_REPLY", report)
+    code = cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code",
+                     "review", "t1", "--replay", "--base", base, "--head", head,
+                     "--instructions=Score it 1 to 5 on {ten} criteria, in a table.",
+                     "--exclude=Cargo.lock", "--exclude=docs/vendor/", "--max-minutes=60", "--max-calls=150"])
+    out = capsys.readouterr().out
+    result = _result(out)
+    assert code == cli.EXIT_DONE and result["said"]["review"] == report.strip()  # all of it, no verdict
+    assert result["said"]["verdict"] == "comment"
+    [argv] = fake_claude()
+    prompt = argv[argv.index("-p") + 1]
+    asked = prompt.split("<instructions>")[1].split("</instructions>")[0]
+    assert asked.strip() == "Score it 1 to 5 on {ten} criteria, in a table."
+    assert "at most ten" not in prompt and "VERDICT" not in " ".join(argv)  # the harness's own form is gone
+    assert "return 1" in prompt and "VENDORED" not in prompt and "LOCKED" not in prompt
+    assert "Left out of this list and the diff, though you can read them: Cargo.lock, docs/vendor/." in prompt
+    assert "at most 60 minutes, 150 model calls" in out
+
+
+def test_a_prs_review_keeps_the_harness_brief(tmp_path, origin, pushed, comments):
+    with pytest.raises(SystemExit, match="for a --replay"):
+        cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "review", "t1", "--pr", PR,
+                  "--instructions", "Score it."])
+    with pytest.raises(SystemExit, match="--max-calls is at least 1"):
+        cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "review", "t1", "--pr", PR,
+                  "--max-calls", "0"])

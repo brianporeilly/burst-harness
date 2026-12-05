@@ -192,3 +192,25 @@ def test_the_replay_api(tmp_path, harness):  # noqa: F811
     asked = client.post("/api/tasks/t/replay", json={"base": BASE[:7], "head": HEAD}, headers=signed_in)
     assert asked.status_code == 202 and asked.json()["state"] in ("queued", "running")
     assert client.post("/api/tasks/t/replay", json={"base": BASE, "head": HEAD}, headers=signed_in).status_code == 400
+
+
+def test_a_replay_takes_its_own_instructions_paths_left_out_and_limits(tmp_path, harness):  # noqa: F811
+    """The same instructions for each of the repos compared, rather than the harness's; checked before queueing."""
+    runner = _with_pr(tmp_path, harness)
+    for bad, match in (({"instructions": 7}, "instructions are text"),
+                       ({"instructions": "x" * 20001}, "instructions are text"),
+                       ({"exclude": "Cargo.lock"}, "exclude is a list"),
+                       ({"exclude": [":(top)x"]}, "exclude is a list"),
+                       ({"exclude": ["a\nb"]}, "exclude is a list"),
+                       ({"max_minutes": 0}, "max_minutes is a whole number from 1 to 240"),
+                       ({"max_calls": "150"}, "max_calls is a whole number"),
+                       ({"max_calls": True}, "max_calls is a whole number")):
+        with pytest.raises(TasksError, match=match):
+            runner.replay("t", {"base": BASE, "head": HEAD, **bad})
+    runner.replay("t", {"base": BASE, "head": HEAD, "instructions": " -Score it, in a table. ",
+                        "exclude": ["Cargo.lock", "-odd/"], "max_minutes": 60, "max_calls": 150})
+    argv = harness.started[-1][0]
+    assert argv[argv.index("review"):] == ["review", "t", "--replay", "--base", BASE, "--head", HEAD,
+                                           "--instructions=-Score it, in a table.", "--exclude=Cargo.lock",
+                                           "--exclude=-odd/", "--max-minutes=60", "--max-calls=150"]
+    assert runner.task("t")["review"]["replay"]["max_calls"] == 150
