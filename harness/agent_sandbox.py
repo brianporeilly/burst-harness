@@ -103,13 +103,90 @@ def create_claim(cfg: HarnessConfig, *, slug: str, repo_url: str, branch: str) -
     return _kubectl(cfg, "create", "-f", "-", "-o", "jsonpath={.metadata.name}", stdin=json.dumps(manifest))
 
 
-def wait_ready(cfg: HarnessConfig, claim: str, *, timeout: int = 300) -> str:
-    """Block until the claim is Ready; return its sandbox's pod name."""
-    _kubectl(cfg, "wait", f"sandboxclaim/{claim}", "--for=condition=Ready", f"--timeout={timeout}s")
-    pod = _kubectl(cfg, "get", "sandboxclaim", claim, "-o", "jsonpath={.status.sandbox.name}")
+READY_POLL = 5  # seconds between looks at a claim that is not ready yet
+READY_SAY_EVERY = 60  # a wait whose state has not changed is still said this often
+# A container waiting for one of these will not start by itself.
+STUCK = frozenset(("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError",
+                   "CreateContainerError", "CrashLoopBackOff"))
+
+
+def wait_ready(cfg: HarnessConfig, claim: str, *, timeout: int | None = None,
+               clock: Any = time.monotonic, sleep: Any = time.sleep) -> str:
+    """Block until the claim is Ready; return its sandbox's pod name. While it waits it says what the sandbox is
+    doing (being scheduled, pulling its image...) when that changes, and every minute regardless, so a slow start
+    is not silence; and if it gives up, what the sandbox was doing then."""
+    timeout = cfg.claim_ready_timeout if timeout is None else timeout
+    start = clock()
+    said, said_at, state = "", start, ""
+    while True:
+        found = json.loads(_kubectl(cfg, "get", "sandboxclaim", claim, "-o", "json") or "{}")
+        status = found.get("status") or {}
+        pod = (status.get("sandbox") or {}).get("name") or ""
+        ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
+        if ready:
+            if not pod:
+                raise AgentSandboxError(f"SandboxClaim {claim} is Ready but names no sandbox.")
+            if said:
+                print(f"{claim} is ready after {_took(clock() - start)}.", flush=True)
+            return pod
+        state = sandbox_state(cfg, pod, status)
+        waited = clock() - start
+        if waited >= timeout:
+            raise AgentSandboxError(f"{claim} was not ready after {_took(waited)}: {state}" + (
+                f" ({PULL_HINT})" if state.startswith("pulling") else "") + ". Nothing ran in it.")
+        if state != said or clock() - said_at >= READY_SAY_EVERY:
+            hint = f" ({PULL_HINT})" if state.startswith("pulling") and state != said else ""
+            print(f"Waiting for {claim} to be ready ({_took(waited)} so far, at most {_took(timeout)}): "
+                  f"{state}{hint}.", flush=True)
+            said, said_at = state, clock()
+        sleep(READY_POLL)
+
+
+PULL_HINT = ("a node's first pull of a new sandbox image, after a release, can take several minutes; "
+             "later sandboxes on that node start at once")
+
+
+def sandbox_state(cfg: HarnessConfig, pod: str, claim_status: dict[str, Any]) -> str:
+    """What a claim that is not ready is waiting on, in a few words, from its pod and the pod's latest event."""
     if not pod:
-        raise AgentSandboxError(f"SandboxClaim {claim} is Ready but names no sandbox.")
-    return pod
+        why = next((c.get("message") or c.get("reason") for c in claim_status.get("conditions") or []
+                    if c.get("type") == "Ready" and (c.get("message") or c.get("reason"))), "")
+        return f"no sandbox assigned yet{': ' + why if why else ''}"
+    try:
+        found = json.loads(_kubectl(cfg, "get", "pod", pod, "-o", "json") or "{}")
+    except (AgentSandboxError, ValueError):
+        return f"its pod {pod} is not created yet"
+    status = found.get("status") or {}
+    for container in status.get("containerStatuses") or []:
+        waiting = (container.get("state") or {}).get("waiting") or {}
+        if waiting.get("reason") in STUCK:
+            return f"its container can't start: {waiting['reason']}: {waiting.get('message') or ''}".rstrip(": ")
+        if (container.get("state") or {}).get("running"):
+            return f"its pod {pod} is running, not ready yet"
+    event = _latest_event(cfg, pod)
+    if event.get("reason") == "Pulling":
+        image = re.search(r'"([^"]+)"', event.get("message") or "")
+        return f"pulling its image{' ' + image[1] if image else ''} on {found.get('spec', {}).get('nodeName') or 'its node'}"
+    if event.get("reason") == "FailedScheduling":
+        return f"its pod {pod} is not scheduled yet: {event.get('message') or ''}".rstrip(": ")
+    if event:
+        return f"its pod {pod} is {status.get('phase', 'Pending').lower()} ({event.get('reason')}: {event.get('message')})"
+    return f"its pod {pod} is {status.get('phase', 'Pending').lower()}"
+
+
+def _latest_event(cfg: HarnessConfig, pod: str) -> dict[str, Any]:
+    try:
+        found = json.loads(_kubectl(cfg, "get", "events", "--field-selector",
+                                    f"involvedObject.kind=Pod,involvedObject.name={pod}", "-o", "json") or "{}")
+    except (AgentSandboxError, ValueError):
+        return {}
+    events = found.get("items") or []
+    return max(events, key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "", default={})
+
+
+def _took(seconds: float) -> str:
+    minutes, rest = divmod(int(seconds), 60)
+    return f"{minutes}m{rest:02d}s" if minutes else f"{rest}s"
 
 
 def pod_address(cfg: HarnessConfig, pod: str) -> str:

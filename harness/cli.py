@@ -309,7 +309,10 @@ def _open(args: argparse.Namespace) -> HarnessContext:
 
     if cfg.egress_inject and cfg.target not in ("docker", "podman"):
         raise SystemExit("--egress-inject needs a gateway: --target podman or docker, with --egress log or allowlist.")
-    target = _build_target(cfg, args.repo, args.slug, _branch(cfg, args))
+    try:
+        target = _build_target(cfg, args.repo, args.slug, _branch(cfg, args))
+    except agent_sandbox.AgentSandboxError as err:  # no sandbox to work in: said plainly, not as a traceback
+        raise SystemExit(f"! No sandbox to work in: {err}") from err
     try:
         if cfg.repo_url:
             if git.is_repo(target):

@@ -855,7 +855,12 @@ Each run:
    (`lifecycle.shutdownTime` = now + `--claim-ttl`, default 4h, and
    `shutdownPolicy: Delete`) so a claim whose driver died is reaped by the
    controller rather than lingering with its PVC;
-2. waits for it to be Ready and resolves its pod;
+2. waits for it to be Ready (at most `claim_ready_timeout`, 15 minutes by
+   default) and resolves its pod. While it waits it says what the sandbox is
+   doing (not scheduled yet, pulling its image on a node, a container that
+   can't start) when that changes, and every minute regardless. A node's first
+   pull of a new sandbox image, after a release, can take several minutes. If
+   it gives up, the burst ends saying what the sandbox was doing then;
 3. checks the image provides the sandbox contract (see below);
 4. clones, branches or syncs, and runs the burst over `kubectl exec`;
 5. deletes the claim — unless the tree is dirty with no terminal state, in which
@@ -867,7 +872,8 @@ Nothing is passed into the claim that forces a cold start (`env`,
 Exec rather than agent-sandbox's router/`sandboxd` runtime API: exec works under
 runc and gVisor alike, needs no daemon in the image, and adds no client SDK.
 The driver needs `kubectl` and, per namespace, permission to create/get/list/watch/
-delete `sandboxclaims` and to `create` `pods/exec`. In a pod, kubectl uses the
+delete `sandboxclaims` and to `create` `pods/exec`; to `list` `events`, to say what
+a sandbox slow to start is doing (without it, the wait says less). In a pod, kubectl uses the
 in-cluster ServiceAccount on its own.
 
 **The sandbox contract.** A POSIX `sh`, `git`, and coreutils (`base64`, `mkdir`,

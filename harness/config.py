@@ -265,6 +265,9 @@ class HarnessConfig:
     # Hard deadline on a claim: the controller deletes it after this even if the
     # driver died mid-burst. Longer than any burst, shorter than forgotten.
     claim_ttl: int = 4 * 3600
+    # How long a burst waits for its claimed sandbox to be ready. Longer than a
+    # new sandbox image's first pull onto a node, which can take minutes.
+    claim_ready_timeout: int = 900
     # The cluster's shared egress gateway: the URL of its control API, which
     # every claimed sandbox is registered with (harness/gateway_control.py).
     # Its token comes from HARNESS_GATEWAY_TOKEN, or this file. Unset: claimed
