@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.75.0 (2026-12-05)
+
+### Features
+
+- **tasks**: Say what a task needs from a person, and put a checkpoint first
+  ([#97](https://github.com/brianporeilly/burst-harness/pull/97),
+  [`b44731a`](https://github.com/brianporeilly/burst-harness/commit/b44731aeef896458bb11e66c0d0c7fe17944cfa4))
+
+
 ## v0.74.2 (2026-12-04)
 
 ### Bug Fixes
