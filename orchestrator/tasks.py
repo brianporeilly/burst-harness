@@ -86,7 +86,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from harness import ask, credentials, egress, forge, git, job, models, runner
+from harness import agents, ask, credentials, egress, forge, git, job, models, runner
 from harness.config import HarnessConfig
 from harness.gateway_control import Gateway, GatewayError
 
@@ -97,7 +97,7 @@ from .mcp_servers import McpServersError, McpServerStore
 from .profiles import ProfilesError, ProfileStore, check, names_given
 from .runners import RunnerStore, RunnersError
 from .task_settings import MODEL_CHARS, TaskSettings
-from .servers import ModelServers, models_for, servers_for
+from .servers import ModelServers, models_for
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 SHA = re.compile(r"[0-9a-fA-F]{7,40}")  # a commit's id, as a replay names its base and head
@@ -813,7 +813,7 @@ class TaskRunner:
                     record["boot"] = self.boot
                     self._write(record)
                     self.running[record["slug"]] = launched
-                    self.servers.hold(f"task {record['slug']}", servers_for(self._config(record)))
+                    self.servers.hold(f"task {record['slug']}", list(self._models(record)))
                     followed.append((record["slug"], launched, bool(record.get("cancelling"))))
                     done.append(f"{record['slug']}: its burst is still there ({launched.job}), followed again")
                     continue
@@ -846,7 +846,7 @@ class TaskRunner:
             for record in queued:
                 if len(self.running) >= self.limit:
                     break
-                why = self.servers.take(f"task {record['slug']}", models_for(self._config(record)))
+                why = self.servers.take(f"task {record['slug']}", self._models(record))
                 if why:
                     if record.get("server_wait") != why:
                         record["server_wait"] = why
@@ -948,6 +948,22 @@ class TaskRunner:
         if self.settings is not None:  # a review or a fallback set in Settings: the profiles it calls take turns too
             cfg = replace(cfg, **self.settings.values())
         return cfg
+
+    def _models(self, record: dict[str, Any]) -> dict[str, str]:
+        """The model servers a burst calls, each with the model it asks for (servers.models_for), which it takes
+        turns on. A review calls its reviewer alone: a profile, and whoever that profile delegates to, or Claude
+        Code, none. Not the orchestrator's own model, nor the profiles the task delegates to."""
+        review = record.get("review")
+        if not review:
+            return models_for(self._config(record))
+        if not review.get("profile"):
+            return {}
+        alone = replace(self._config(record), engine="strands", agent="", router="", delegate_to=(), review_with="",
+                        fallback_to="")
+        try:
+            return models_for(agents.as_profile(alone, review["profile"]))
+        except (agents.AgentsError, KeyError):
+            return {}  # the run reports a bad profile itself
 
     def _chosen(self, record: dict[str, Any]) -> dict[str, Any]:
         if record.get("review"):  # the reviewer's model (--model), not the task's

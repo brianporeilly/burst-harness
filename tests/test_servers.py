@@ -243,3 +243,32 @@ def test_a_job_started_while_its_model_is_not_served_is_refused_and_a_scheduled_
             break
         threading.Event().wait(0.02)
     assert any(line.startswith("brief:") and "started run" in line for line in jobs.tick(at + timedelta(minutes=1)))
+
+
+def test_a_profile_review_takes_turns_only_on_its_profiles_server(tmp_path, harness):  # noqa: F811 -- the fixture
+    """A review calls its reviewer alone: two reviews by a remote profile run at once, though the orchestrator's
+    own model is on a llama.cpp server; a review by a profile on one takes its turn there."""
+    servers = ModelServers(busy=lambda s: 0)
+    tasks = _runner(tmp_path, servers=servers, limit=2)
+    tasks.base = replace(tasks.base, provider="llamacpp", base_url=SERVER, agents={
+        "remote": {"provider": "anthropic", "model_id": "claude-sonnet-5-5"},
+        "local": {"provider": "llamacpp", "base_url": "http://127.0.0.1:7"}})
+    for n, slug in enumerate(("a", "b")):
+        tasks.create({"repo": f"me/{slug}", "prompt": "x", "slug": slug, "engine": "claude-code"})
+        harness.started[n][1].finish(0, state="pr", pr=f"https://github.com/me/{slug}/pull/1")
+        _settled(tasks, slug, "pr")
+    assert servers.status() == {}
+
+    tasks.review("a", {"profile": "remote"})
+    tasks.replay("b", {"profile": "remote", "base": "a" * 40, "head": "b" * 40})
+    _settled(tasks, "a", "running"), _settled(tasks, "b", "running")
+    assert servers.status() == {}  # not the orchestrator's own model
+    harness.started[2][1].finish(0, state="reviewed", said={"review": "NO FINDINGS", "by": "remote"})
+    harness.started[3][1].finish(0, state="reviewed", said={"review": "NO FINDINGS", "by": "remote"})
+    _settled(tasks, "a", "pr"), _settled(tasks, "b", "pr")
+
+    tasks.review("a", {"profile": "local"})
+    _settled(tasks, "a", "running")
+    assert servers.status() == {"http://127.0.0.1:7": "task a"}
+    tasks.review("b", {"profile": "local"})
+    assert "http://127.0.0.1:7 is in use by task a" in tasks.task("b")["server_wait"]
