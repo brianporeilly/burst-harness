@@ -100,6 +100,7 @@ from .task_settings import MODEL_CHARS, TaskSettings
 from .servers import ModelServers, models_for, servers_for
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+SHA = re.compile(r"[0-9a-fA-F]{7,40}")  # a commit's id, as a replay names its base and head
 # owner/repo on GitHub, or a repo's https URL.
 SHORT_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 URL_REPO = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9._/-]+")
@@ -446,6 +447,33 @@ class TaskRunner:
                 raise TasksError(f"{slug}'s PR is not open to review"
                                  + (f": the task is {record['state']}." if record["state"] not in IDLE else "."))
             record.update(review=spec, after=record["state"],
+                          state="queued", queued=time.time_ns(), message=None, restarts=0, by_merge=False,
+                          review_by=user)
+            self._write(record)
+        self.dispatch()
+        return _summary(self._read(slug))
+
+    def replay(self, slug: str, raw: dict[str, Any], *, user: str = "") -> dict[str, Any]:
+        """Queue a replay of a review (harness review --replay): the task's repo at `head`, against `base`, reviewed
+        by `profile` or Claude Code (`model`) with the brief a PR's review gets, but nothing said on the PR, and
+        nothing posted: no reviewer token, and none of the review loop. `pr` (optional) is only named in the
+        brief. For any idle task, its PR merged or not; the task is as it was afterwards, the findings, verdict
+        and the reviewer's numbers in its bursts. Told to nobody: a replay is a measurement, not news."""
+        spec = self._reviewer(raw)
+        replay = {name: str(raw.get(name) or "").strip() for name in ("base", "head")}
+        for name, sha in replay.items():
+            if not SHA.fullmatch(sha):
+                raise TasksError(f"{name} is a commit's id: 7 to 40 hex digits.")
+        pr = str(raw.get("pr") or "").strip()
+        if pr and (len(pr) > 300 or not re.fullmatch(r"https?://\S+", pr)):
+            raise TasksError("pr is the PR's URL, or nothing.")
+        with self.lock:
+            record = self._read(slug)
+            if not record.get("repo"):
+                raise TasksError(f"{slug} is a question: it has no repo to replay a review in.")
+            if record["state"] not in IDLE:
+                raise TasksError(f"{slug} is {record['state']}: wait for it to stop first.")
+            record.update(review={**spec, "replay": {**replay, "pr": pr or None}}, after=record["state"],
                           state="queued", queued=time.time_ns(), message=None, restarts=0, by_merge=False,
                           review_by=user)
             self._write(record)
@@ -878,6 +906,11 @@ class TaskRunner:
         argv += ["--repo-url", record["repo"], "--draft-pr" if record.get("draft") else "--no-draft-pr"]
         if record.get("base_branch"):
             argv += ["--base-branch", record["base_branch"]]
+        if review and (replay := review.get("replay")):  # in a fresh sandbox; no branch of the task's
+            return argv + [*(["--model", review["model"]] if review.get("model") else []),
+                           "review", record["slug"], "--replay", "--base", replay["base"], "--head", replay["head"],
+                           *(["--pr", replay["pr"]] if replay.get("pr") else []),
+                           *(["--by", review["profile"]] if review.get("profile") else [])]
         if review:  # in a fresh sandbox, not the one the task's last burst kept
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
                            "review", record["slug"], "--pr", record["pr"],
@@ -965,7 +998,8 @@ class TaskRunner:
         its own forge's tokens and no other forge's, taken from its git_credential and reviewer_credential when
         it names them."""
         cfg = self._config(record)
-        review = bool(record.get("review"))
+        # A replay posts nothing, so it gets no reviewer's token to post with.
+        review = bool(record.get("review")) and not record["review"].get("replay")
         values = granted(credentials.for_task(cfg) + (credentials.reviewer_tokens(cfg) if review else []))
         if not record.get("repo"):
             return values  # a question clones nothing of its own
@@ -1014,7 +1048,8 @@ class TaskRunner:
         record.update(state="running", boot=self.boot, **launched.record())
         self._write(record)
         self.running[record["slug"]] = launched
-        self._tell("started", record)
+        if not (record.get("review") or {}).get("replay"):
+            self._tell("started", record)
         threading.Thread(target=self._wait, args=(record["slug"], launched), daemon=True).start()
 
     def _wait(self, slug: str, launched: Launched) -> None:
@@ -1041,13 +1076,15 @@ class TaskRunner:
                     delegated=result.get("delegated"),
                     state="cancelled" if record.get("cancelling") else
                     "reviewed" if result.get("state") == "reviewed" else "failed")
-                fix = record["bursts"][-1]["state"] != "cancelled" and \
+                replayed = bool(record["review"].get("replay"))  # not this round's review: the loop is left alone
+                fix = not replayed and record["bursts"][-1]["state"] != "cancelled" and \
                     self._after_review(record, record["bursts"][-1]["state"], said)
                 self._reviewed(record)
                 record.update(cancelling=False)
                 record.pop("pid", None), record.pop("job", None)
                 self._write(record)
-                self._tell("reviewed", {**record, "exit": code})
+                if not replayed:
+                    self._tell("reviewed", {**record, "exit": code})
                 record = None  # told: not as a burst of the task's
             elif record is not None:
                 state = "cancelled" if record.get("cancelling") else _state(code, result)

@@ -1192,7 +1192,9 @@ function reviewLoopLine(t) {
 function reviewCell(b) {
   const said = b.said || {};
   const who = said.by || (b.review.profile || (b.review.model ? `Claude Code (${b.review.model})` : "Claude Code"));
-  const line = `review by ${who}` + (b.review.by ? `, asked by ${b.review.by}` : "");
+  const r = b.review.replay;
+  const line = (r ? `replay of ${r.head.slice(0, 12)} against ${r.base.slice(0, 12)}, by ${who}, posted nowhere`
+    : `review by ${who}`) + (b.review.by ? `, asked by ${b.review.by}` : "");
   if (!said.review) return line;
   const verdict = { approve: "approved", request_changes: "changes requested" }[said.verdict];
   const link = said.posted || said.comment;

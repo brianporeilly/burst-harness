@@ -1,6 +1,8 @@
 """A review of a task's open PR, asked for from the orchestrator (TaskRunner.review, `harness review`): Claude Code
 with a model, or a profile, with a fresh context; the task as it was afterwards."""
 
+import threading
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -121,3 +123,72 @@ def test_slack_says_a_review_started_and_where_its_comment_is():
     assert about(None, "reviewed", done) == f":mag: critic reviewed the PR and asked for changes: {PR}#r2."
     failed = {"repo": "me/proj", "bursts": [{"state": "failed", "review": {"profile": "critic"}}]}
     assert about(None, "reviewed", failed) == ":x: The review by critic failed."
+
+
+BASE, HEAD = "a" * 40, "b" * 40
+
+
+def test_a_replay_reviews_a_merged_change_as_it_stood_posting_nothing(tmp_path, harness, monkeypatch):  # noqa: F811
+    """To compare reviewers on changes whose review is known: the task's repo at a commit, against another, with
+    no reviewer token, none of the review loop, and nothing told; the task as it was afterwards."""
+    monkeypatch.setenv("GITHUB_REVIEWER_TOKEN", "reviewer-secret")
+    told = []
+    runner = _runner(tmp_path)
+    runner.base = runner.base.__class__(**{**runner.base.__dict__, "agents": {"critic": {"provider": "anthropic"}}})
+    runner.create({"repo": "me/proj", "prompt": "Add f", "slug": "t", "engine": "strands", "provider": "llamacpp",
+                   "base_url": "http://llm.lan:8080", "auto_review": {"profile": "critic", "max_cycles": 2}})
+    harness.started[0][1].finish(0, state="pr", pr=PR, said={"summary": "added f"})
+    for _ in range(200):  # the loop's review of the PR
+        if len(harness.started) == 2:
+            break
+        threading.Event().wait(0.02)
+    harness.started[1][1].finish(0, state="reviewed", said={"review": "Fine.", "by": "critic", "verdict": "approve",
+                                                            "posted": PR + "#review-1"})
+    _settled(runner, "t", "pr")
+    runner.watchers.append(lambda event, record: told.append(event))
+    harness.prs[PR] = "merged"
+    runner.check_pr("t", 0, auto=False)
+    status = runner.task("t").get("review_status")
+    assert runner.task("t")["state"] == "merged"
+
+    for bad, match in (({"profile": "critic", "base": "main", "head": HEAD}, "base is a commit's id"),
+                       ({"profile": "critic", "base": BASE, "head": ""}, "head is a commit's id"),
+                       ({"profile": "critic", "base": BASE, "head": HEAD, "pr": "not a url"}, "the PR's URL"),
+                       ({"profile": "nobody", "base": BASE, "head": HEAD}, "No profile named nobody")):
+        with pytest.raises(TasksError, match=match):
+            runner.replay("t", bad)
+
+    runner.replay("t", {"profile": "critic", "base": BASE, "head": HEAD, "pr": PR}, user="controller")
+    argv, process = harness.started[-1]
+    at = argv.index("review")
+    assert argv[at:] == ["review", "t", "--replay", "--base", BASE, "--head", HEAD, "--pr", PR, "--by", "critic"]
+    assert "--branch" not in argv
+    assert "GITHUB_REVIEWER_TOKEN" not in process.env  # nothing to post with
+    assert "started" not in told
+
+    process.finish(0, state="reviewed", said={"review": "f.py:2 returns 1.", "by": "critic",
+                                              "verdict": "request_changes",
+                                              "replay": {"base": BASE, "head": HEAD, "pr": PR}},
+                   delegated={"critic": {"metrics": {"tokens": {"input": 10, "output": 2}}}})
+    done = _settled(runner, "t", "merged")
+    burst = done["bursts"][-1]
+    assert burst["state"] == "reviewed" and burst["said"]["verdict"] == "request_changes"
+    assert burst["review"] == {"profile": "critic", "replay": {"base": BASE, "head": HEAD, "pr": PR},
+                               "by": "controller"}
+    assert burst["delegated"]["critic"]["metrics"]["tokens"]["input"] == 10
+    assert done.get("review_status") == status  # the loop is left alone: no fix queued, no cycle counted
+    assert len(harness.started) == 3 and told == []
+
+    with pytest.raises(TasksError, match="a question"):
+        runner.create({"prompt": "What is f?", "slug": "q"})
+        runner.replay("q", {"base": BASE, "head": HEAD})
+
+
+def test_the_replay_api(tmp_path, harness):  # noqa: F811
+    runner = _with_pr(tmp_path, harness)
+    client = TestClient(create_app(FakeBackend(), tasks=runner, hosts=("orchestrator.lan",), user_header="Remote-User"),
+                        base_url="http://orchestrator.lan")
+    signed_in = {**CHANGE, "Remote-User": "brian"}
+    asked = client.post("/api/tasks/t/replay", json={"base": BASE[:7], "head": HEAD}, headers=signed_in)
+    assert asked.status_code == 202 and asked.json()["state"] in ("queued", "running")
+    assert client.post("/api/tasks/t/replay", json={"base": BASE, "head": HEAD}, headers=signed_in).status_code == 400
