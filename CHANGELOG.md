@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.78.0 (2026-12-05)
+
+### Features
+
+- **tasks**: A Claude Code reviewer can be given an effort
+  ([#102](https://github.com/brianporeilly/burst-harness/pull/102),
+  [`fc23584`](https://github.com/brianporeilly/burst-harness/commit/fc235845c0be5ad8df4eddb390565e4c737a9452))
+
+
 ## v0.77.0 (2026-12-05)
 
 ### Features
