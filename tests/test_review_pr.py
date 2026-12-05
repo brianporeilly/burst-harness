@@ -328,3 +328,15 @@ def test_a_prs_review_keeps_the_harness_brief(tmp_path, origin, pushed, comments
     with pytest.raises(SystemExit, match="--max-calls is at least 1"):
         cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "review", "t1", "--pr", PR,
                   "--max-calls", "0"])
+
+
+def test_claude_codes_review_runs_at_the_effort_asked_for_and_says_so(tmp_path, origin, pushed, comments,  # noqa: F811
+                                                                      fake_claude, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")
+    monkeypatch.setenv("FAKE_CLAUDE_REPLY", "NO FINDINGS")
+    code = cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code",
+                     "--model", "claude-sonnet-5-5", "--effort", "high", "review", "t1", "--pr", PR])
+    result = _result(capsys.readouterr().out)
+    assert code == cli.EXIT_DONE and result["said"]["by"] == "Claude Code (claude-sonnet-5-5, effort high)"
+    [argv] = fake_claude()
+    assert argv[argv.index("--effort") + 1] == "high"

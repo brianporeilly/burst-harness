@@ -239,7 +239,9 @@ def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False, instructions
     if ctx.cfg.engine != "claude-code":
         raise ValueError("A review needs a profile (--by), or engine=claude-code.")
     engine = ClaudeCodeEngine(ctx)
-    name = f"Claude Code ({ctx.cfg.model_id})" if ctx.cfg.model_id else "Claude Code"
+    shown = ", ".join([*([ctx.cfg.model_id] if ctx.cfg.model_id else []),
+                       *([f"effort {ctx.cfg.claude_effort}"] if ctx.cfg.claude_effort else [])])
+    name = f"Claude Code ({shown})" if shown else "Claude Code"
     print(f"\nReviewing {pr} with {name} (at most {ctx.cfg.max_burst_minutes} minutes, "
           f"{ctx.cfg.max_model_calls} model calls).", flush=True)
     engine.prepare()

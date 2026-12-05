@@ -284,7 +284,13 @@ reads it as review, to address or answer. `HARNESS_RESULT` has
 control (`POST /api/tasks/SLUG/review`, with `{"model": ...}` or
 `{"profile": ...}`). The review runs in a fresh sandbox, shows as a burst of
 its own with its findings, verdict and a link to the review, and leaves the task's
-state as it was.
+state as it was. A Claude Code reviewer can also be given `"effort"` (`low`,
+`medium`, `high`, `xhigh` or `max`), passed on as `claude --effort`. This works
+in a review, in `auto_review` and in a replay. It doesn't use the task's own
+effort, and with no `effort`, Claude Code uses its default. `effort` is refused
+with `"profile"`, because a profile has its own settings. The burst's `review`
+records it, and `said.by` names it, e.g. `Claude Code (claude-sonnet-5-5,
+effort high)`.
 
 **Replaying a review.** To compare reviewers on changes whose review is
 already known, `harness review SLUG --replay --base SHA --head SHA [--pr URL]

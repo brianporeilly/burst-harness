@@ -214,3 +214,40 @@ def test_a_replay_takes_its_own_instructions_paths_left_out_and_limits(tmp_path,
                                            "--instructions=-Score it, in a table.", "--exclude=Cargo.lock",
                                            "--exclude=-odd/", "--max-minutes=60", "--max-calls=150"]
     assert runner.task("t")["review"]["replay"]["max_calls"] == 150
+
+
+def test_claude_codes_review_can_be_given_an_effort_in_a_review_the_loop_and_a_replay(tmp_path, harness):  # noqa: F811
+    """`claude --effort` for the reviewer, not the task's own effort: kept in the burst's review spec."""
+    runner = _with_pr(tmp_path, harness)
+    runner.base = runner.base.__class__(**{**runner.base.__dict__, "agents": {"critic": {"provider": "anthropic"}}})
+    for bad, match in (({"model": "claude-sonnet-5-5", "effort": "huge"}, "effort is one of low, medium"),
+                       ({"profile": "critic", "effort": "high"}, "a profile's reviews use the profile's own")):
+        with pytest.raises(TasksError, match=match):
+            runner.review("t", bad)
+        with pytest.raises(TasksError, match=match):
+            runner.replay("t", {"base": BASE, "head": HEAD, **bad})
+        with pytest.raises(TasksError, match=match):
+            runner.auto_review("t", {"on": True, **bad})
+
+    runner.review("t", {"model": "claude-sonnet-5-5", "effort": "xhigh"}, user="brian")
+    argv, process = harness.started[-1]
+    at = argv.index("review")
+    assert argv[at - 4:at] == ["--model", "claude-sonnet-5-5", "--effort", "xhigh"]
+    assert runner.task("t")["review"] == {"model": "claude-sonnet-5-5", "effort": "xhigh"}
+    process.finish(0, state="reviewed", said={"review": "Fine.", "by": "Claude Code (claude-sonnet-5-5, effort xhigh)"})
+    burst = _settled(runner, "t", "pr")["bursts"][-1]
+    assert burst["review"] == {"model": "claude-sonnet-5-5", "effort": "xhigh", "by": "brian"}
+
+    runner.replay("t", {"effort": "high", "base": BASE, "head": HEAD})  # Claude Code's default model
+    argv = harness.started[-1][0]
+    at = argv.index("review")
+    assert argv[at - 2:at] == ["--effort", "high"] and "--model" not in argv[at - 4:at]
+    assert runner.task("t")["review"]["effort"] == "high"
+    harness.started[-1][1].finish(0, state="reviewed", said={"review": "Fine."})
+    _settled(runner, "t", "pr")
+
+    runner.auto_review("t", {"on": True, "model": "claude-opus-5-5", "effort": "max", "max_cycles": 3})
+    assert runner.task("t")["auto_review"] == {"model": "claude-opus-5-5", "effort": "max", "max_cycles": 3}
+    argv = harness.started[-1][0]  # it reviews the open PR now
+    at = argv.index("review")
+    assert argv[at - 4:at] == ["--model", "claude-opus-5-5", "--effort", "max"]

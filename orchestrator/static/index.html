@@ -1191,7 +1191,7 @@ function reviewLoopLine(t) {
 }
 function reviewCell(b) {
   const said = b.said || {};
-  const who = said.by || (b.review.profile || (b.review.model ? `Claude Code (${b.review.model})` : "Claude Code"));
+  const who = said.by || (b.review.profile || (b.review.model || b.review.effort ? `Claude Code (${[b.review.model, b.review.effort && `effort ${b.review.effort}`].filter(Boolean).join(", ")})` : "Claude Code"));
   const r = b.review.replay;
   const line = (r ? `replay of ${r.head.slice(0, 12)} against ${r.base.slice(0, 12)}, by ${who}, posted nowhere`
     : `review by ${who}`) + (b.review.by ? `, asked by ${b.review.by}` : "");
