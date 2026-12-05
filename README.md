@@ -309,6 +309,15 @@ blocking** (the author and the reviewer disagree), gives no verdict, or fails.
 Where it stands (`review_status`) is on the task's card and in Slack.
 Continuing the task yourself starts the count again, and so does a new round.
 
+**What a task needs from you.** `GET /api/tasks/SLUG` (and each task in
+`GET /api/tasks`) has `attention`: null while it runs, is queued, or needs
+nobody, else `{"why", "text"}`. `why` is one of: `question` (it asked),
+`review_stopped`, `failed`, `abandoned`, `push_failed`, `plan_limit` (with the
+reset time), `paused`, `roadmap_changed`, `checkpoint` (its PR's milestone asks
+a question: answer it, don't just merge), `approved` (yours to merge), `pr` (no
+review loop: yours to review), `merged` (the next round waits for you), or
+`pushed_no_pr`. The task's card shows it, and the list does too.
+
 **Setup before the model.** `setup_command` names a command the harness runs in
 the repo before each burst's model starts, such as installing dependencies
 (`uv sync`, `npm ci`). It can go in the repo's `.harness.toml`. Its result and
@@ -378,7 +387,9 @@ answer.
   as a decision). `finish_with_pr` is refused once while the milestone's items
   aren't all ticked; the next finish goes through, and the PR body is written
   from the record: the milestone, its items met and not, plan changes first,
-  this round's decisions, the checkpoint questions, and whether docs changed.
+  this round's decisions, and whether docs changed. A milestone's `Checkpoint:`
+  goes first, as "Needs your answer, not just a merge". It is also in the
+  burst's `project.checkpoint`, in Slack, and in the task's `attention`.
   Once that PR is merged, the next round takes up the next milestone.
   `HARNESS_RESULT`'s `project` says the milestone, whether it is complete, and
   whether the plan changed (`roadmap` or `item`, seen from git against the

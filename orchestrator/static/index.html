@@ -995,6 +995,17 @@ let selectedTask = null;
 const taskChip = (state) => el("span", { class: "chip " + ({ pr: "ok", answered: "ok", merged: "ok", reviewed: "ok", running: "warn", queued: "warn", paused: "warn",
   waiting: "warn", failed: "bad", interrupted: "bad", pushed_no_pr: "warn", push_failed: "bad", max_tokens: "bad" }[state] || "") },
   { pr: "PR", merged: "PR merged", pushed_no_pr: "pushed, no PR", push_failed: "push refused", waiting: "needs input", max_tokens: "output limit" }[state] || state);
+// What the task needs from a person now (the API's `attention`), if anything.
+const ATTENTION = { question: "Needs your answer", checkpoint: "Needs your answer, not just a merge",
+  review_stopped: "Review loop stopped", failed: "Failed", abandoned: "Abandoned", push_failed: "Push refused",
+  plan_limit: "At the plan limit", paused: "Paused", roadmap_changed: "Roadmap changed", approved: "Approved",
+  pr: "PR to review", merged: "Merged", pushed_no_pr: "No PR" };
+function attentionLine(t, tag = "p") {
+  const a = t.attention;
+  if (!a) return null;
+  return el(tag, { class: a.why === "approved" ? "muted" : "warn" },
+    el("strong", {}, `${ATTENTION[a.why] || a.why}: `), a.text);
+}
 // A project's milestone and its Accept items met, and a plan change (harness HARNESS_RESULT's `project`).
 function projectLine(t) {
   const p = t.project;
@@ -1025,7 +1036,8 @@ async function refreshTasks() {
     el("div", { class: "row spread" }, el("span", { class: "name" }, t.slug), taskChip(t.state)),
     el("div", { class: "muted" }, [t.repo ? t.repo.replace(/^https:\/\/(github\.com\/)?/, "").replace(/\.git$/, "") : "question",
                                     modelLabel(t), when(t.created)].join(" · ")),
-    t.state === "queued" && t.wait ? el("div", { class: "muted" }, `Waiting for ${t.wait}`) : null)));
+    t.state === "queued" && t.wait ? el("div", { class: "muted" }, `Waiting for ${t.wait}`) : null,
+    attentionLine(t, "div"))));
   if (selectedTask) renderTask();
 }
 
@@ -1197,7 +1209,7 @@ async function renderTask() {
   catch (err) { box.replaceChildren(el("p", { class: "muted" }, "Gone.")); delete box.dataset.key; return; }
   if (selectedTask !== t.slug) return;
   const output = box.querySelector("pre[data-output]");
-  const key = JSON.stringify([t.slug, t.state, t.pr, t.pr_state, t.bursts.length, t.cancelling, t.sandbox, t.auto_continue, t.notify, t.told, t.project, t.auto_review, t.review_status]);
+  const key = JSON.stringify([t.slug, t.state, t.pr, t.pr_state, t.bursts.length, t.cancelling, t.sandbox, t.auto_continue, t.notify, t.told, t.project, t.auto_review, t.review_status, t.attention]);
   if (box.dataset.key === key) {
     // Only the output moves while a burst runs; keep it scrolled to the end if it was.
     if (output && output.textContent !== (t.output || "")) {
@@ -1264,6 +1276,7 @@ async function renderTask() {
         { method: "POST", body: JSON.stringify(event.target.checked ? { on: true, ...reviewLoop("", 3) } : { on: false }) })) }),
       " Review each PR (Opus, up to 3 fixes) and fix what the reviewer asks; approved, it's yours to merge") : null,
     reviewLoopLine(t),
+    attentionLine(t),
     !t.from_slack ? el("label", { class: "inline" }, el("input", { type: "checkbox", checked: !!t.notify, onchange: (event) =>
       taskAct(event.target.checked ? "Slack on" : "Slack off", () => api(`/api/tasks/${t.slug}/notify`,
         { method: "POST", body: JSON.stringify({ on: event.target.checked }) })) }),

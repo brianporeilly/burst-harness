@@ -6,7 +6,7 @@ import json
 
 from harness import cli, forge, git
 from harness.config import HarnessConfig
-from orchestrator.slack import _project_lines
+from orchestrator.slack import _loop_line, _project_lines
 
 from .conftest import git as sh
 from .test_agents import llama  # noqa: F401 -- the fixture
@@ -163,3 +163,47 @@ def test_slack_says_the_milestone_and_a_plan_change():
     lines = _project_lines({"project": {"milestone": "M3", "complete": True, "plan_change": "roadmap"}})
     assert lines[0] == "*Milestone:* M3 — complete" and "It changed the roadmap" in lines[1]
     assert "merging it approves the plan" in _project_lines({"project": {"milestone": "M0", "setup": True}})[0]
+
+
+def test_a_pr_whose_milestone_has_a_checkpoint_asks_for_an_answer_not_just_a_merge(tmp_path, harness):  # noqa: F811
+    """An approved PR with a checkpoint looked like any other: it was merged with its question unseen."""
+    runner = _runner(tmp_path)
+    runner.create({"repo": "me/proj", "prompt": "build it", "slug": "t"})
+    harness.started[0][1].finish(0, state="pr", pr=PR1, project={
+        "milestone": "M6", "complete": True, "plan_change": None, "setup": False,
+        "checkpoint": "Does the camera feel right?"})
+    _settled(runner, "t", "pr")
+    want = {"why": "checkpoint", "text": "Does the camera feel right?"}
+    assert runner.task("t")["attention"] == want
+    assert next(t for t in runner.tasks() if t["slug"] == "t")["attention"] == want
+    assert any("Needs your answer, not just a merge:* Does the camera feel right?" in line
+               for line in _project_lines(runner.task("t")))
+    approved = {"auto_review": {"profile": "r"}, "review_status": {"verdict": "approve"},
+                "project": {"checkpoint": "Does the camera feel right?"}}
+    assert _loop_line(approved).endswith("Needs your answer, not just a merge:* Does the camera feel right?")
+
+
+def test_attention_says_what_a_task_needs_from_a_person():
+    from orchestrator.tasks import attention
+
+    pr = {"state": "pr", "pr": PR1, "pr_state": "open"}
+    assert attention({"state": "running"}) is None and attention({"state": "queued"}) is None
+    assert attention({"state": "waiting", "said": {"asks": ["Which engine?"]}}) == {"why": "question",
+                                                                                    "text": "Which engine?"}
+    assert attention({"state": "paused", "said": {"plan_limit": {"window": "five_hour",
+                                                                "resets": "2026-12-04T00:10:00+00:00"}}}) == {
+        "why": "plan_limit", "text": "Claude's plan limit (five_hour); it resets at 2026-12-04T00:10:00+00:00"}
+    assert attention({"state": "failed", "said": None})["why"] == "failed"
+    assert attention({**pr, "auto_review": {"profile": "r"},
+                      "review_status": {"stopped": "the review failed"}}) == {"why": "review_stopped",
+                                                                             "text": "the review failed"}
+    assert attention({**pr, "project": {"plan_change": "roadmap"}})["why"] == "roadmap_changed"
+    assert attention({**pr, "auto_review": {"profile": "r"}, "review_status": {"verdict": "approve"}}) == {
+        "why": "approved", "text": "approved: yours to merge"}
+    assert attention({**pr, "auto_review": {"profile": "r"}, "review_status": {}}) is None  # its review is next
+    assert attention({**pr})["why"] == "pr"
+    assert attention({**pr, "pr_state": "merged"}) is None
+    assert attention({"state": "merged", "auto_continue": True}) is None
+    assert attention({"state": "merged", "auto_continue": True, "project": {"plan_change": "roadmap"}})["why"] == \
+        "roadmap_changed"
+    assert attention({"state": "merged"})["why"] == "merged"

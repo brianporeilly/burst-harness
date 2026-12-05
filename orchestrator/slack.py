@@ -639,6 +639,8 @@ def _project_lines(record: dict[str, Any]) -> list[str]:
                      "merge, the next round waits for you to continue it.")
     elif found.get("plan_change"):
         lines.append("It changed items in the plan: they are at the top of the PR.")
+    if found.get("checkpoint"):
+        lines.append(f":raising_hand: *Needs your answer, not just a merge:* {escape(str(found['checkpoint']))}")
     return lines
 
 
@@ -650,9 +652,12 @@ def _loop_line(record: dict[str, Any]) -> str:
     if status.get("stopped"):
         return f"\n:warning: The review loop stopped: {status['stopped']}. It's yours to look at."
     if status.get("verdict") == "approve":
+        checkpoint = (record.get("project") or {}).get("checkpoint")
+        ask = (f"\n:raising_hand: *Needs your answer, not just a merge:* {escape(str(checkpoint))}"
+               if checkpoint else "")
         return ("\n:white_check_mark: Approved, but as a comment (no reviewer token): it counts for nothing in the "
                 "branch rules. Yours to merge." if status.get("approved_as_comment") else
-                "\n:white_check_mark: Approved: it's yours to merge.")
+                "\n:white_check_mark: Approved: it's yours to merge.") + ask
     if status.get("verdict") == "request_changes":
         return f"\n:repeat: Fixing what it asked for (round {status.get('cycles')} of fixes)."
     return ""

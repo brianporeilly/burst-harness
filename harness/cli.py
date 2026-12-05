@@ -460,7 +460,8 @@ def _project_end(ctx: HarnessContext) -> None:
     except Exception as err:  # noqa: BLE001 -- the result line is said regardless
         print(f"! Could not read the project's record: {type(err).__name__}: {err}", file=sys.stderr)
         return
-    ctx.project_end = {"milestone": current.id if current else None, "criteria": criteria}
+    ctx.project_end = {"milestone": current.id if current else None, "criteria": criteria,
+                       "checkpoint": current.checkpoint if current else ""}
 
 
 def _project_result(ctx: HarnessContext) -> dict[str, object] | None:
@@ -470,7 +471,9 @@ def _project_result(ctx: HarnessContext) -> dict[str, object] | None:
     criteria = end.get("criteria")
     return {"milestone": end.get("milestone"),
             "complete": not ctx.setup_round and bool(criteria) and criteria["ticked"] == criteria["total"],
-            "plan_change": ctx.plan_change or None, "setup": ctx.setup_round}
+            "plan_change": ctx.plan_change or None, "setup": ctx.setup_round,
+            # The milestone's question for a person (PLAN.md's Checkpoint): theirs to answer, not just a merge.
+            "checkpoint": end.get("checkpoint") or None}
 
 
 def _result_line(ctx: HarnessContext, state_name: str) -> None:

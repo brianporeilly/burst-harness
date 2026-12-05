@@ -202,6 +202,8 @@ def project_summary(ctx: HarnessContext) -> str:
     met = [item for item in items if held.get(item.id, (0,))[0]]
     out = [f"## {current.id} — {current.title}" + (" (complete)" if len(met) == len(items) else
                                                    f" ({len(met)} of {len(items)} Accept items met)")]
+    if current.checkpoint:  # first, so it isn't taken for any other PR to merge
+        out += ["", f"> **Needs your answer, not just a merge.** {current.checkpoint}"]
     base = f"{ctx.cfg.remote}/{ctx.cfg.base_branch}"
     before = git.run(ctx.target, "show", f"{base}:{project.DECISIONS}", check=False)
     old = set(project.DECISION.findall(before or ""))
@@ -224,8 +226,6 @@ def project_summary(ctx: HarnessContext) -> str:
                 + f"and they stay open under {current.id} in PROGRESS.md."]
     if others := [d for d in decisions if d not in changes]:
         out += ["", "### Decisions", *(f"- {d}" for d in others)]
-    if current.checkpoint:
-        out += ["", "### For you to try", current.checkpoint]
     own = ctx.cfg.docs_dir.rstrip("/") + "/"
     docs = [name for name in changed_files(ctx) if name not in RECORD_FILES and not name.startswith(own)
             and (name.startswith("docs/") or name.lower().startswith("readme") or name.endswith((".md", ".rst")))]

@@ -257,7 +257,8 @@ class TaskRunner:
         self.check_pr(slug, PR_FRESH)
         record = self._read(slug)
         output = self._output(slug)
-        return {**record, "wait": self._waiting_for(record), "output": _tail(output) if output.is_file() else None}
+        return {**record, "wait": self._waiting_for(record), "attention": attention(record),
+                "output": _tail(output) if output.is_file() else None}
 
     def create(self, raw: dict[str, Any], *, user: str = "", slack: dict[str, str] | None = None) -> dict[str, Any]:
         prompt = str(raw.get("prompt") or "").strip()
@@ -1207,6 +1208,53 @@ def _sandbox_line(output: Path, burst: dict[str, Any]) -> dict[str, Any] | None:
     return found if isinstance(found, dict) and found.get("claim") else None
 
 
+def attention(record: dict[str, Any]) -> dict[str, str] | None:
+    """What the task needs from a person now, if anything: {"why", "text"}, for a controller, the page and Slack.
+    `why`: question, review_stopped, failed, abandoned, push_failed, plan_limit, paused, roadmap_changed,
+    checkpoint, approved, pr (no review loop: the PR is yours to review), or merged (the next round waits for you).
+    None while it runs or is queued, or when nothing is waiting on a person."""
+    state = str(record.get("state") or "")
+    said = record.get("said") if isinstance(record.get("said"), dict) else {}
+    loop = record.get("review_status") or {}
+    found = record.get("project") if isinstance(record.get("project"), dict) else {}
+    if state in ("queued", "running", "cancelled", "answered", ""):
+        return None
+    if state == "waiting" or said.get("questions"):
+        asks = said.get("asks") or [said.get("questions") or "(no detail)"]
+        return {"why": "question", "text": " / ".join(str(ask) for ask in asks)}
+    if state in ("failed", "interrupted", "max_tokens"):
+        return {"why": "failed", "text": str(said.get("reason") or f"the burst ended {state}")}
+    if state in ("abandoned", "push_failed"):
+        return {"why": state, "text": str(said.get("reason") or "")}
+    if state == "paused":
+        if isinstance(limit := said.get("plan_limit"), dict):
+            return {"why": "plan_limit", "text": f"Claude's plan limit ({limit.get('window')}); it resets at "
+                                                 f"{limit.get('resets') or 'an unknown time'}"}
+        return {"why": "paused", "text": str(said.get("next_step") or said.get("summary") or "")}
+    if state == "merged":
+        if record.get("auto_continue") and not _roadmap_changed(record):
+            return None
+        return {"why": "roadmap_changed" if _roadmap_changed(record) else "merged",
+                "text": "the next round waits for you to continue it"}
+    if state == "pushed_no_pr":
+        return {"why": "pushed_no_pr", "text": "pushed, but no PR was opened"}
+    if state != "pr" or record.get("pr_state") in ("merged", "closed"):
+        return None
+    if loop.get("stopped"):
+        return {"why": "review_stopped", "text": str(loop["stopped"])}
+    if found.get("plan_change") == "roadmap":
+        return {"why": "roadmap_changed", "text": "the PR changes the roadmap: review the plan changes at its top"}
+    if found.get("checkpoint"):
+        return {"why": "checkpoint", "text": str(found["checkpoint"])}
+    if loop.get("verdict") == "approve":
+        return {"why": "approved", "text": "approved" + (" as a comment, which counts for nothing in the branch "
+                                                         "rules" if loop.get("approved_as_comment") else "")
+                + ": yours to merge"}
+    if record.get("auto_review"):
+        return None  # its review comes next, by itself
+    return {"why": "pr", "text": "the PR is yours to review and merge"}
+
+
 def _roadmap_changed(record: dict[str, Any]) -> bool:
     """The round changed a project's roadmap (harness project.plan_change): a person continues it, not auto_continue."""
     return (record.get("project") or {}).get("plan_change") == "roadmap"
@@ -1257,7 +1305,8 @@ def _summary(record: dict[str, Any]) -> dict[str, Any]:
         "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
         "state", "pr", "pr_state", "rounds", "message", "restarts", "sandbox", "said", "server_wait", "egress",
         "allow", "runner", "pool", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
-        "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1]}
+        "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1],
+        "attention": attention(record)}
 
 
 def _now() -> str:
