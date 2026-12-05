@@ -55,6 +55,9 @@ EXIT_NO_TERMINAL_STATE = 1
 EXIT_NEEDS_INPUT = 3
 # Each text in HARNESS_RESULT's `said`: enough for a question or a reason, not a whole document.
 SAID_LIMIT = 2000
+# A review is the whole of what a review burst gives (a replay's is posted nowhere else): more than a delegate's
+# report can be (agent.REPORT_CHARS).
+SAID_LIMITS = {"review": 16000}
 
 # Where a remote target's checkout lives when --repo is not given.
 DEFAULT_REMOTE_REPO = "/workspace/repo"
@@ -483,7 +486,8 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
     """One machine-readable line for whatever launched this (a Job, the orchestrator). `target`
     reattaches a later run to this one's sandbox, which is still there if `kept`. `said` is what the
     agent said its end was about (ctx.said), each text cut to SAID_LIMIT."""
-    said = {key: [_cut(v) for v in value] if isinstance(value, list) else _cut(value) for key, value in ctx.said.items()}
+    said = {key: [_cut(v) for v in value] if isinstance(value, list) else _cut(value, SAID_LIMITS.get(key, SAID_LIMIT))
+            for key, value in ctx.said.items()}
     criteria = (ctx.project_end or {}).get("criteria")
     result = {
         "slug": ctx.slug, "branch": ctx.branch, "state": state_name, "pr": ctx.pr_url,
@@ -513,12 +517,12 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
     print("HARNESS_RESULT " + json.dumps({**result, "transcript": str(path) if path else None}))
 
 
-def _cut(value: object) -> Any:
-    """A said value, its texts cut to SAID_LIMIT: a dict stays one (said.plan_limit, said.replay)."""
+def _cut(value: object, limit: int = SAID_LIMIT) -> Any:
+    """A said value, its texts cut to `limit`: a dict stays one (said.plan_limit, said.replay)."""
     if isinstance(value, dict):
-        return {str(key): None if item is None else _cut(item) for key, item in value.items()}
+        return {str(key): None if item is None else _cut(item, limit) for key, item in value.items()}
     text = str(value)
-    return text if len(text) <= SAID_LIMIT else text[:SAID_LIMIT] + " [...]"
+    return text if len(text) <= limit else text[:limit] + " [...]"
 
 
 def _killed(ctx: HarnessContext, since: float) -> None:
@@ -793,6 +797,11 @@ def cmd_review(args: argparse.Namespace) -> int:
                 raise SystemExit(f"--replay needs --{name}, a commit's id (7 to 40 hex digits).")
     elif not args.pr:
         raise SystemExit("harness review needs --pr, the PR's URL (or --replay with --base and --head).")
+    elif args.instructions or args.exclude:
+        raise SystemExit("--instructions and --exclude are for a --replay: a PR's review has the harness's brief.")
+    for name in ("max_minutes", "max_calls"):
+        if getattr(args, name) is not None and getattr(args, name) < 1:
+            raise SystemExit(f"--{name.replace('_', '-')} is at least 1.")
 
     def body(ctx: HarnessContext) -> str | None:
         cfg = ctx.cfg
@@ -802,12 +811,13 @@ def cmd_review(args: argparse.Namespace) -> int:
             if not git.remote_has_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth):
                 raise SystemExit(f"{ctx.branch} is not on {cfg.remote}: nothing to review.")
             print(git.sync_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth))
-        ctx.cfg = replace(cfg, review_max_minutes=cfg.pr_review_max_minutes, review_max_calls=cfg.pr_review_max_calls,
-                          max_model_calls=cfg.pr_review_max_calls, max_burst_minutes=cfg.pr_review_max_minutes,
-                          max_cost_usd=0.0)
+        minutes, calls = args.max_minutes or cfg.pr_review_max_minutes, args.max_calls or cfg.pr_review_max_calls
+        ctx.cfg = replace(cfg, review_max_minutes=minutes, review_max_calls=calls, max_model_calls=calls,
+                          max_burst_minutes=minutes, max_cost_usd=0.0)
         ctx.project = project.is_project(ctx.target)  # the brief carries the milestone, not a task document
         try:
-            findings, by = review.of_pr(ctx, args.pr or "", args.by or "", replay=args.replay)
+            findings, by = review.of_pr(ctx, args.pr or "", args.by or "", replay=args.replay,
+                                        instructions=args.instructions or "", exclude=tuple(args.exclude))
         except ValueError as err:
             raise SystemExit(str(err)) from err
         finally:
@@ -1322,6 +1332,13 @@ def main(argv: list[str] | None = None) -> int:
                                                           "without what was said on the PR, and post nothing.")
     rv.add_argument("--base", help="With --replay: the commit the change is against (the PR's merge base).")
     rv.add_argument("--head", help="With --replay: the change's commit (the PR's head when it was reviewed).")
+    rv.add_argument("--instructions", help="With --replay: what the reviewer is to look for and the form of its "
+                                           "reply, in place of the harness's (findings, then a verdict).")
+    rv.add_argument("--exclude", action="append", default=[], metavar="PATHSPEC",
+                    help="With --replay: a path left out of the brief's diff and file list, as a git glob pathspec "
+                         "(Cargo.lock, docs/vendor/, **/*.png). Repeat for more.")
+    rv.add_argument("--max-minutes", type=int, help="The review's limit in minutes (default: pr_review_max_minutes).")
+    rv.add_argument("--max-calls", type=int, help="The review's limit in model calls (default: pr_review_max_calls).")
     rv.set_defaults(func=cmd_review)
 
     chat = sub.add_parser("chat", help="Drive a task interactively, starting it if needed.")

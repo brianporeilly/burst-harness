@@ -101,6 +101,8 @@ from .servers import ModelServers, models_for
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 SHA = re.compile(r"[0-9a-fA-F]{7,40}")  # a commit's id, as a replay names its base and head
+# A replay's own brief and limits (TaskRunner.replay): its instructions, paths left out, and how long it may take.
+INSTRUCTIONS_CHARS, EXCLUDED, REPLAY_MINUTES, REPLAY_CALLS = 20000, 50, 240, 500
 # owner/repo on GitHub, or a repo's https URL.
 SHORT_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 URL_REPO = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9._/-]+")
@@ -457,7 +459,8 @@ class TaskRunner:
         """Queue a replay of a review (harness review --replay): the task's repo at `head`, against `base`, reviewed
         by `profile` or Claude Code (`model`) with the brief a PR's review gets, but nothing said on the PR, and
         nothing posted: no reviewer token, and none of the review loop. `pr` (optional) is only named in the
-        brief. For any idle task, its PR merged or not; the task is as it was afterwards, the findings, verdict
+        brief. Optional too: `instructions` in place of the harness's (what to look for, and the reply's form),
+        `exclude` (git glob pathspecs left out of the brief's diff), and limits `max_minutes` and `max_calls`. For any idle task, its PR merged or not; the task is as it was afterwards, the findings, verdict
         and the reviewer's numbers in its bursts. Told to nobody: a replay is a measurement, not news."""
         spec = self._reviewer(raw)
         replay = {name: str(raw.get(name) or "").strip() for name in ("base", "head")}
@@ -467,6 +470,7 @@ class TaskRunner:
         pr = str(raw.get("pr") or "").strip()
         if pr and (len(pr) > 300 or not re.fullmatch(r"https?://\S+", pr)):
             raise TasksError("pr is the PR's URL, or nothing.")
+        replay.update(_replay_brief(raw))
         with self.lock:
             record = self._read(slug)
             if not record.get("repo"):
@@ -910,6 +914,10 @@ class TaskRunner:
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
                            "review", record["slug"], "--replay", "--base", replay["base"], "--head", replay["head"],
                            *(["--pr", replay["pr"]] if replay.get("pr") else []),
+                           *([f"--instructions={replay['instructions']}"] if replay.get("instructions") else []),
+                           *(f"--exclude={path}" for path in replay.get("exclude") or ()),
+                           *([f"--max-minutes={replay['max_minutes']}"] if replay.get("max_minutes") else []),
+                           *([f"--max-calls={replay['max_calls']}"] if replay.get("max_calls") else []),
                            *(["--by", review["profile"]] if review.get("profile") else [])]
         if review:  # in a fresh sandbox, not the one the task's last burst kept
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
@@ -1223,6 +1231,32 @@ def _result(output: Path, prefix: str = RESULT) -> dict[str, Any]:
             except ValueError:
                 return {}
     return {}
+
+
+def _replay_brief(raw: dict[str, Any]) -> dict[str, Any]:
+    """A replay's own brief and limits, checked: instructions, exclude, max_minutes, max_calls (those given)."""
+    given: dict[str, Any] = {}
+    instructions = raw.get("instructions") or ""
+    if not isinstance(instructions, str) or len(instructions) > INSTRUCTIONS_CHARS:
+        raise TasksError(f"instructions are text, at most {INSTRUCTIONS_CHARS} characters.")
+    if instructions.strip():
+        given["instructions"] = instructions.strip()
+    exclude = raw.get("exclude") or []
+    if not isinstance(exclude, list) or len(exclude) > EXCLUDED or not all(
+            isinstance(path, str) and path.strip() and len(path) <= 200 and "\n" not in path
+            and not path.strip().startswith(":") for path in exclude):
+        raise TasksError(f"exclude is a list of paths (git glob pathspecs, such as docs/vendor/ or **/*.png), "
+                         f"at most {EXCLUDED}.")
+    if exclude:
+        given["exclude"] = [path.strip() for path in exclude]
+    for name, most in (("max_minutes", REPLAY_MINUTES), ("max_calls", REPLAY_CALLS)):
+        value = raw.get(name)
+        if value in (None, ""):
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= most:
+            raise TasksError(f"{name} is a whole number from 1 to {most}.")
+        given[name] = value
+    return given
 
 
 def _hosts(raw: Any) -> list[str]:
