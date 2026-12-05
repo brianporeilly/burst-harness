@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.77.0 (2026-12-05)
+
+### Features
+
+- **tasks**: A replay can bring its own instructions, leave paths out of the diff, and set its
+  limits ([#101](https://github.com/brianporeilly/burst-harness/pull/101),
+  [`80877c9`](https://github.com/brianporeilly/burst-harness/commit/80877c9a7f946fff9cf82daefa02174d3b906964))
+
+
 ## v0.76.1 (2026-12-05)
 
 ### Bug Fixes
