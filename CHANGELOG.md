@@ -5,6 +5,21 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.76.0 (2026-12-05)
+
+### Bug Fixes
+
+- **sandbox**: Say what a sandbox slow to start is doing, and wait long enough for a new image's
+  pull ([#98](https://github.com/brianporeilly/burst-harness/pull/98),
+  [`4f9a6cd`](https://github.com/brianporeilly/burst-harness/commit/4f9a6cd394b895fd5b7954c7e353df7b7d4035ec))
+
+### Features
+
+- **tasks**: Replay a review of a change as it stood, posting nothing
+  ([#99](https://github.com/brianporeilly/burst-harness/pull/99),
+  [`dfa9e11`](https://github.com/brianporeilly/burst-harness/commit/dfa9e11abf1c91960923c322131d7032b48f2c67))
+
+
 ## v0.75.0 (2026-12-05)
 
 ### Features
