@@ -44,8 +44,9 @@ FAKE_KUBECTL = textwrap.dedent('''\
         print("pool-abc12")
     elif verb == "wait":
         pass
-    elif verb == "get" and args[1] == "sandboxclaim" and "sandbox.name" in args[-1]:
-        print("pod-abc12")
+    elif verb == "get" and args[1] == "sandboxclaim" and args[-1] == "json":
+        print(json.dumps({{"status": {{"sandbox": {{"name": "pod-abc12"}},
+                                       "conditions": [{{"type": "Ready", "status": "True"}}]}}}}))
     elif verb == "get" and args[1] == "sandboxclaim" and "--ignore-not-found" in args:
         if not os.environ.get("FAKE_KUBECTL_NO_CLAIM"):
             print("sandboxclaim.extensions.agents.x-k8s.io/" + args[2])

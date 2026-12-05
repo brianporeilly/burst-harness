@@ -56,3 +56,92 @@ def test_a_claimed_sandbox_knows_its_deadline(monkeypatch):
     monkeypatch.setattr(agent_sandbox, "renew_claim", lambda cfg, claim: 600)  # a kept one, renewed: 10 minutes
     target = agent_sandbox.acquire(replace(cfg, claim_name="kept"), repo="/workspace/repo", slug="t", branch="b")
     assert time.time() + 590 <= target.deadline <= time.time() + 600
+
+
+class _Cluster:
+    """A claim whose sandbox is scheduled, pulls its image, then is ready: what kubectl would say at each look."""
+
+    def __init__(self, stages):
+        self.stages, self.looks = stages, 0
+
+    def kubectl(self, cfg, *args, **kw):
+        import json
+
+        stage = self.stages[min(self.looks, len(self.stages) - 1)]
+        if args[:2] == ("get", "sandboxclaim"):
+            self.looks += 1
+            return json.dumps({"status": {"sandbox": {"name": "pod-abc"} if stage != "unassigned" else {},
+                                          "conditions": [{"type": "Ready",
+                                                          "status": "True" if stage == "ready" else "False"}]}})
+        if args[:2] == ("get", "pod"):
+            waiting = {"waiting": {"reason": "ImagePullBackOff", "message": "pull access denied"}} \
+                if stage == "backoff" else {"waiting": {"reason": "ContainerCreating"}}
+            return json.dumps({"spec": {"nodeName": "node-1"},
+                               "status": {"phase": "Pending", "containerStatuses": [{"state": waiting}]}})
+        if args[:2] == ("get", "events"):
+            events = [{"reason": "Scheduled", "message": "assigned", "lastTimestamp": "2026-01-01T00:00:00Z"}]
+            if stage == "pulling":
+                events.append({"reason": "Pulling", "message": 'Pulling image "ghcr.io/example/sandbox:1.2.0"',
+                               "lastTimestamp": "2026-01-01T00:00:05Z"})
+            return json.dumps({"items": events})
+        raise AssertionError(args)
+
+
+def _clock():
+    now = [0.0]
+    return (lambda: now[0]), (lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+
+def test_a_sandbox_slow_to_start_is_said_to_be_waiting_and_on_what(monkeypatch, capsys):
+    from dataclasses import replace
+
+    from harness import agent_sandbox
+    from harness.config import HarnessConfig
+
+    cluster = _Cluster(["unassigned", "scheduled", *["pulling"] * 30, "ready"])
+    monkeypatch.setattr(agent_sandbox, "_kubectl", cluster.kubectl)
+    clock, sleep = _clock()
+    cfg = replace(HarnessConfig(), claim_ready_timeout=900)
+    assert agent_sandbox.wait_ready(cfg, "claim-1", clock=clock, sleep=sleep) == "pod-abc"
+    out = capsys.readouterr().out
+    assert "Waiting for claim-1 to be ready (0s so far, at most 15m00s): no sandbox assigned yet." in out
+    assert "pulling its image ghcr.io/example/sandbox:1.2.0 on node-1 (a node's first pull" in out
+    # Said when it changes and every minute, not at each look.
+    lines = [line for line in out.splitlines() if line.startswith("Waiting")]
+    assert 4 <= len(lines) <= 6, lines
+    assert "claim-1 is ready after 2m40s." in out
+
+
+def test_a_sandbox_not_ready_in_time_says_what_it_was_doing(monkeypatch):
+    from dataclasses import replace
+
+    import pytest
+
+    from harness import agent_sandbox
+    from harness.config import HarnessConfig
+
+    monkeypatch.setattr(agent_sandbox, "_kubectl", _Cluster(["pulling"]).kubectl)
+    clock, sleep = _clock()
+    with pytest.raises(agent_sandbox.AgentSandboxError) as err:
+        agent_sandbox.wait_ready(replace(HarnessConfig(), claim_ready_timeout=300), "claim-1", clock=clock, sleep=sleep)
+    assert str(err.value).startswith("claim-1 was not ready after 5m00s: pulling its image ghcr.io/example/sandbox:1.2.0")
+    assert "Nothing ran in it." in str(err.value)
+
+    monkeypatch.setattr(agent_sandbox, "_kubectl", _Cluster(["backoff"]).kubectl)
+    with pytest.raises(agent_sandbox.AgentSandboxError) as err:
+        agent_sandbox.wait_ready(replace(HarnessConfig(), claim_ready_timeout=60), "claim-1", clock=clock, sleep=sleep)
+    assert "its container can't start: ImagePullBackOff: pull access denied" in str(err.value)
+
+
+def test_a_burst_with_no_sandbox_says_so_plainly(monkeypatch):
+    import pytest
+
+    from harness import agent_sandbox, cli
+
+    def fail(*args, **kw):
+        raise agent_sandbox.AgentSandboxError("claim-1 was not ready after 15m00s: pulling its image x on node-1")
+
+    monkeypatch.setattr(cli, "_build_target", fail)
+    with pytest.raises(SystemExit) as err:
+        cli.main(["--target", "agent-sandbox", "--pool", "pool", "start", "t", "--task", "do it"])
+    assert str(err.value) == "! No sandbox to work in: claim-1 was not ready after 15m00s: pulling its image x on node-1"
