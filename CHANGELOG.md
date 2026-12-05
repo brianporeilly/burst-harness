@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.76.1 (2026-12-05)
+
+### Bug Fixes
+
+- **tasks**: A profile's review takes turns only on its profile's model server
+  ([#100](https://github.com/brianporeilly/burst-harness/pull/100),
+  [`bce3a85`](https://github.com/brianporeilly/burst-harness/commit/bce3a853628cc1c7f3eb30f47798974f4a2aa7c2))
+
+
 ## v0.76.0 (2026-12-05)
 
 ### Bug Fixes
