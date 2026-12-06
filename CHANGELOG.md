@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.80.0 (2026-12-06)
+
+### Features
+
+- **harness**: Run Codex jobs and interactive sessions
+  ([#104](https://github.com/brianporeilly/burst-harness/pull/104),
+  [`31b9ebe`](https://github.com/brianporeilly/burst-harness/commit/31b9ebe65e65b5a21064d4670112d15143f09e18))
+
+
 ## v0.79.0 (2026-12-06)
 
 ### Features
