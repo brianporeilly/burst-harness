@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.79.0 (2026-12-06)
+
+### Features
+
+- **tasks**: Run headless bursts with Codex
+  ([#103](https://github.com/brianporeilly/burst-harness/pull/103),
+  [`421ae35`](https://github.com/brianporeilly/burst-harness/commit/421ae354e4fd8a46652dd0ef6ff2673091caae2f))
+
+
 ## v0.78.0 (2026-12-05)
 
 ### Features
