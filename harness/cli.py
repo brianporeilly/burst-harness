@@ -890,13 +890,23 @@ def _replay_checkout(ctx: HarnessContext, base: str, head: str) -> dict[str, str
 
 def cmd_chat(args: argparse.Namespace) -> int:
     def body(ctx: HarnessContext) -> str | None:
-        if ctx.cfg.engine == "codex":
-            raise SystemExit("Use start, run, or resume for Codex tasks.")
         if _branch_exists(ctx):
             print(git.sync_branch(ctx.target, ctx.branch, remote=ctx.cfg.remote, auth=ctx.auth))
         else:
             print(git.start_branch(ctx.target, ctx.branch, base=ctx.cfg.base_branch, remote=ctx.cfg.remote, auth=ctx.auth))
         repo_commands.setup(ctx)  # you are the one at the prompt: it says how setup went
+        if ctx.cfg.engine == "codex":
+            ctx.project = project.is_project(ctx.target)
+            engine = CodexTask(ctx)
+            try:
+                engine.prepare()
+                engine.interactive("Work with the user on the current task.")
+            except CodexError as err:
+                raise SystemExit(str(err)) from err
+            finally:
+                engine.cleanup()
+                _project_end(ctx)
+            return None
         if ctx.cfg.engine == "claude-code":
             engine = ClaudeCodeEngine(ctx)
             try:
@@ -1377,8 +1387,8 @@ def main(argv: list[str] | None = None) -> int:
     sess.add_argument("--port", type=int, help="Host port for the UI (default: a free one, then the same one).")
     sess.add_argument("--bind", help="Host address the UI listens on (default 127.0.0.1; a LAN address or "
                                      "0.0.0.0 to reach it from other machines).")
-    sess.add_argument("--agent", choices=["opencode", "claude-code"],
-                      help="What you talk to: opencode's web UI, or Claude Code in a terminal in the browser. "
+    sess.add_argument("--agent", choices=session.AGENTS,
+                      help="Use opencode's web UI or a browser terminal running Claude Code or Codex. "
                            "Default: as the session was last started; opencode for a new one.")
     sess.add_argument("--allow", help="The session's own allowlist entries, comma-separated (host or host:port), "
                                       "kept with it and added to the defaults each start. Replaces what it had.")

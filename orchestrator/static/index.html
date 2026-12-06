@@ -427,6 +427,7 @@
           <select name="agent">
             <option value="opencode">opencode (web UI)</option>
             <option value="claude-code">Claude Code (terminal in the browser)</option>
+            <option value="codex">Codex (terminal in the browser)</option>
           </select>
         </label>
       </div>
@@ -675,9 +676,9 @@ function renderDetail() {
   const rows = facts.map(([k, v]) => el("tr", {}, el("th", {}, k), el("td", {}, v)));
   if (running && s.urls) {
     rows.unshift(el("tr", {}, el("th", {}, "Open"), el("td", {}, el("div", { class: "row" },
-      el("a", { class: "button primary", href: s.urls.ui, target: "_blank", rel: "noopener" }, s.agent === "claude-code" ? "Claude Code" : "opencode"),
-      s.urls.terminal && s.agent !== "claude-code" ? el("a", { class: "button", href: s.urls.terminal, target: "_blank", rel: "noopener" }, "Terminal") : null))));
-    if (s.password) rows.splice(1, 0, el("tr", {}, el("th", {}, "Password"), el("td", {}, el("div", { class: "row" },
+      el("a", { class: "button primary", href: s.urls.ui, target: "_blank", rel: "noopener" }, ({ "claude-code": "Claude Code", codex: "Codex" })[s.agent] || "opencode"),
+      s.urls.terminal && !["claude-code", "codex"].includes(s.agent) ? el("a", { class: "button", href: s.urls.terminal, target: "_blank", rel: "noopener" }, "Terminal") : null))));
+    if (s.password && s.agent !== "codex") rows.splice(1, 0, el("tr", {}, el("th", {}, "Password"), el("td", {}, el("div", { class: "row" },
       el("span", { class: "secret" }, s.password), copyButton(s.password), el("span", { class: "muted" }, "user opencode")))));
     if (s.token) rows.splice(1, 0, el("tr", {}, el("th", {}, "Terminal token"), el("td", {}, el("div", { class: "row" },
       el("span", { class: "secret" }, s.token), copyButton(s.token)))));
@@ -743,7 +744,12 @@ document.getElementById("cancel").onclick = () => {
   document.getElementById("detail").classList.remove("hidden");
 };
 const form = document.getElementById("form");
-const agentChanged = () => document.getElementById("terminal-row").classList.toggle("hidden", form.agent.value === "claude-code");
+const agentChanged = () => {
+  const codex = form.agent.value === "codex";
+  document.getElementById("terminal-row").classList.toggle("hidden", form.agent.value !== "opencode");
+  for (const field of [form.provider, form.base_url, form.context_window, form.querySelector('[name="inject"][value="model"]')])
+    field.disabled = codex;
+};
 form.agent.onchange = agentChanged; agentChanged();
 form.onsubmit = async (event) => {
   event.preventDefault();

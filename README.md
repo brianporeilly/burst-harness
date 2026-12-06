@@ -76,6 +76,14 @@ usage reported per turn. The wall-time budget and sandbox deadline apply.
 Per-model-call and dollar budgets require an engine that reports those
 counters, so leave them at zero for Codex.
 
+Use `harness --engine codex chat SLUG` for an interactive task in the
+terminal. If you ask Codex to record a task outcome, Burst applies it when
+you exit the terminal UI.
+
+For jobs, set `engine = "codex"` above `[job]` in `job.toml`. You can also
+use `harness --engine codex ask SLUG --task "…"`. Both use the same API key
+as headless tasks and keep Burst's report-mode network rules.
+
 **Run metrics.** `HARNESS_RESULT` (and a job's `HARNESS_JOB`) carries the
 burst's numbers in `metrics`, for whatever launched it to read rather than
 scrape from the log:
@@ -959,6 +967,13 @@ the CA itself), which `burst-sandbox-init` writes at start-up from the system's
 CAs and that one. Nothing per claim, so the warm pool still serves claims.
 
 ## Sessions
+
+Choose Codex in the orchestrator or run
+`harness session start NAME --agent codex` to open Codex in the browser
+terminal. Use the device-code option at sign-in, or exit to the terminal
+and run `codex login --device-auth`. The session keeps the Codex home with
+the workspace, so you can reopen conversations from the terminal.
+
 
 A task runs and ends; a session stays. `harness session` starts a sandbox behind
 a gateway with an agent you reach from the browser — opencode's web UI, or

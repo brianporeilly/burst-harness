@@ -4,10 +4,12 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from harness import cli, transcript
+from harness import ask, cli, job, transcript
+from harness.exec_target import LocalTarget
 from harness.task_outcome import OUTCOME_PATH
 
 from .conftest import git
@@ -16,9 +18,17 @@ from .test_cli import _args
 FAKE = r"""#!PYTHON
 import json, os, pathlib, sys, time
 
+if "login" in sys.argv:
+    assert sys.stdin.read().strip() == "fake-key"
+    sys.exit(0)
 assert os.environ.get("CODEX_API_KEY") == "fake-key"
 assert "--json" in sys.argv and "-" == sys.argv[-1]
 prompt = sys.stdin.read()
+if "--skip-git-repo-check" in sys.argv:
+    assert "Write the digest." in prompt and "report.md" in prompt
+    pathlib.Path("report.md").write_text("# Digest\nFrom the fake CLI")
+    print(json.dumps({"type": "turn.completed"}), flush=True)
+    sys.exit(0)
 assert "do the task" in prompt or "could not be applied" in prompt
 pathlib.Path("work.txt").write_text("work")
 pathlib.Path(".harness").mkdir(exist_ok=True)
@@ -68,3 +78,40 @@ def test_codex_burst(origin, tmp_path, monkeypatch, codex_cli, mode, turns):
         assert "work.txt" in pushed and OUTCOME_PATH not in pushed
         if mode == "slow":
             assert "time is up" in ctx.said["budget"]
+
+
+@pytest.mark.parametrize("asking", [False, True])
+def test_codex_report(tmp_path, codex_cli, capsys, asking):
+    overrides = {"engine": "codex", "state_dir": str(tmp_path / "state"), "target": "podman"}
+
+    def acquire(cfg, spec):
+        return LocalTarget(repo=str(tmp_path / "work"))
+
+    if asking:
+        status = ask.run("digest", "Write the digest.", None, overrides, acquire=acquire)
+    else:
+        spec = job.JobSpec(name="digest", path=tmp_path, prompt="Write the digest.", settings={})
+        cfg = job.config(spec, overrides)
+        status = job.run(spec, cfg, acquire=acquire)
+        writes = job.write_rules(spec, cfg)
+        assert len(writes) == len(job.RUN_WRITES) + 1
+        assert writes[-1]["path"] == "/v1/responses"
+    assert status == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out.split("HARNESS_JOB ", 1)[1].splitlines()[0])
+    assert payload["state"] == "reported" and payload["metrics"]["codex_turns"] == 1
+    assert "From the fake CLI" in out
+
+
+def test_codex_task_chat_applies_the_outcome(origin, tmp_path, codex_cli, monkeypatch):
+    def interactive(target, command, **kwargs):
+        assert "codex" in command and "current task" in command and "fake-key" not in command
+        outcome = Path(target.repo) / OUTCOME_PATH
+        outcome.parent.mkdir(exist_ok=True)
+        outcome.write_text(json.dumps({"state": "pause", "summary": "Discussed it", "next_step": "Carry on"}))
+        return 0
+
+    monkeypatch.setattr(LocalTarget, "interactive_shell", interactive)
+    args = _args(repo=str(tmp_path / "work"), repo_url=str(origin), engine="codex")
+    assert cli.cmd_chat(args) == 0
+    assert "Discussed it" in git(origin, "show", "harness/t:docs/tasks/t.md")

@@ -20,6 +20,19 @@ API_KEY = "OPENAI_API_KEY"
 API_URL = "https://api.openai.com"
 
 
+def mcp_config(cfg: HarnessConfig) -> str:
+    """The target's configured MCP servers, as Codex TOML."""
+    keys = mcp.direct(cfg)
+    lines = []
+    for name, url in mcp.servers(cfg).items():
+        section = f"mcp_servers.{json.dumps(name)}"
+        lines += [f"[{section}]", f"url = {json.dumps(url)}"]
+        if headers := keys.get(name):
+            lines.append(f"[{section}.http_headers]")
+            lines.extend(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in headers.items())
+    return "\n".join(lines)
+
+
 class CodexError(RuntimeError):
     pass
 
@@ -51,15 +64,7 @@ class CodexProcess:
         if cfg.max_cost_usd or cfg.max_model_calls:
             raise CodexError("Codex supports wall-time budgets. Set max_cost_usd and max_model_calls to zero.")
         self.key = key
-        keys = mcp.direct(cfg)
-        config = []
-        for name, url in mcp.servers(cfg).items():
-            section = f"mcp_servers.{json.dumps(name)}"
-            config += [f"[{section}]", f"url = {json.dumps(url)}"]
-            if headers := keys.get(name):
-                config.append(f"[{section}.http_headers]")
-                config.extend(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in headers.items())
-        self._upload(f"{self.dir}/config.toml", "\n".join(config))
+        self._upload(f"{self.dir}/config.toml", mcp_config(cfg))
 
     def _upload(self, path: str, content: str) -> None:
         parent = shlex.quote(str(PurePosixPath(path).parent))
@@ -100,7 +105,19 @@ class CodexProcess:
         limits = budget.of(self.ctx)
         limits.reason = limits.check() or "the burst's time is up"
         pid = shlex.quote(self.pid_file)
-        self.target.run_shell(f'test -f {pid} && kill -TERM "$(cat {pid})"', check=False, cwd="/")
+        stop = shlex.quote(f"{self.dir}/stop")
+        self.target.run_shell(f': > {stop} && test -f {pid} && kill -TERM "$(cat {pid})"', check=False, cwd="/")
+
+    def _options(self) -> list[str]:
+        cfg = self.ctx.cfg
+        sandbox = "workspace-write" if isinstance(self.target, LocalTarget) or cfg.target == "ssh" else "danger-full-access"
+        args = ["--sandbox", sandbox, "-c", 'shell_environment_policy.exclude=["OPENAI_API_KEY","CODEX_API_KEY"]',
+                "-c", "check_for_update_on_startup=false"]
+        if cfg.model_id and cfg.model_id != HarnessConfig.model_id:
+            args += ["--model", cfg.model_id]
+        if cfg.effort:
+            args += ["-c", f"model_reasoning_effort={json.dumps(cfg.effort)}"]
+        return args
 
     def run(self, prompt: str, *, no_repo: bool = False) -> bool:
         self.completed = False
@@ -110,22 +127,13 @@ class CodexProcess:
                                                 for name, value in values.items()))
         self._upload(f"{self.dir}/prompt", prompt)
         transcript.of(self.ctx).codex({"type": "prompt", "text": prompt})
-        cfg = self.ctx.cfg
-        model = cfg.model_id if cfg.model_id != HarnessConfig.model_id else ""
-        args = ["codex", "-a", "never", "exec", "--json", "--ephemeral",
-                "-c", 'shell_environment_policy.exclude=["OPENAI_API_KEY","CODEX_API_KEY"]',
-                "-c", "check_for_update_on_startup=false",
-                "--sandbox", "workspace-write" if isinstance(self.target, LocalTarget) or cfg.target == "ssh"
-                else "danger-full-access"]
+        args = ["codex", "-a", "never", "exec", "--json", "--ephemeral", *self._options()]
         if no_repo:
             args.append("--skip-git-repo-check")
-        if model:
-            args += ["--model", model]
-        if cfg.effort:
-            args += ["-c", f"model_reasoning_effort={json.dumps(cfg.effort)}"]
         args.append("-")
         location = shlex.quote(self.dir)
         command = (f'. {location}/env && rm -f {location}/env && echo "$$" > {location}/pid && '
+                   f'test ! -f {location}/stop && '
                    f'exec {shlex.join(args)} < {location}/prompt')
         timer = None
         if stop := budget.of(self.ctx).stop_at():
@@ -171,6 +179,31 @@ class CodexTask(CodexProcess, TaskOutcome):
                 self._count_project_records()
         finally:
             super().cleanup()
+
+    def interactive(self, prompt: str) -> None:
+        env = shlex.join([*(f"{name}={value}" for name, value in self.target.env),
+                          f"CODEX_HOME={self.dir}", f"OPENAI_BASE_URL={API_URL}/v1"])
+        prefix = f"env {env} codex"
+        login = self.target.run_shell(f"{prefix} login --with-api-key", stdin=self.key + "\n", check=False)
+        if login.returncode:
+            raise CodexError("Codex could not log in with the task's API key.")
+        opts = shlex.join(["-a", "never", *self._options()])
+        command = f"exec {prefix} {opts}"
+        for attempt in range(self.ctx.cfg.max_fixup_attempts + 1):
+            self.ctx.fixups += int(attempt > 0)
+            # The same temporary Codex home holds the thread while the human is in this chat.
+            turn = "resume --last" if attempt else ""
+            message = f"{self.rules()}\n\n{prompt}" if not attempt else prompt
+            if self.target.interactive_shell(f"{command} {turn} {shlex.quote(message)}") != 0:
+                return
+            outcome, error = self._read_outcome()
+            if outcome is None and error is None:
+                return  # the human can exit without recording an outcome
+            if outcome is not None:
+                error = self.apply(outcome)
+                if error is None:
+                    return
+            prompt = BAD_OUTCOME.format(outcome=OUTCOME_PATH, error=error)
 
     def headless(self, prompt: str) -> str:
         rules = self.rules()
