@@ -116,6 +116,10 @@ USER root
 RUN install -m 755 "$(readlink -f /home/agent/.local/bin/claude)" /usr/local/bin/claude \
  && rm -rf /home/agent/.local /home/agent/.claude /home/agent/.claude.json /home/agent/.cache /home/agent/.npm \
  && claude --version
+ARG CODEX_VERSION=0.174.0
+RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
+ && codex --version \
+ && npm cache clean --force
 # opencode, for `harness session`: its web UI is what a session serves. Pinned
 # for the same reason as Claude Code; its own updater is turned off in the
 # config the harness writes.

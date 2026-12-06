@@ -150,6 +150,10 @@ def _model_api(cfg: HarnessConfig) -> str:
     ANTHROPIC_BASE_URL ("" for Anthropic's own, which is in the default allowlist)."""
     from . import models  # models reads credentials, as this module does
 
+    if cfg.engine == "codex":
+        from .codex import API_URL
+
+        return API_URL
     endpoint = models.target_endpoint(cfg) if cfg.engine == "claude-code" else None
     return endpoint.base_url if endpoint is not None else os.environ.get("ANTHROPIC_BASE_URL", "")
 
@@ -194,6 +198,8 @@ def inject_rules(cfg: HarnessConfig) -> list[dict[str, object]]:
 
 def model_rule(cfg: HarnessConfig) -> dict[str, object]:
     """Swap the placeholders the sandbox is given for the driver's model credentials, at the API's host."""
+    if cfg.engine == "codex":
+        raise ContainerError("Codex requires its API key in the target. Remove model from egress_inject.")
     if cfg.engine not in IN_TARGET_ENGINES:
         raise ContainerError(
             "--egress-inject model is for an engine that runs in the container (claude-code, or a session's "

@@ -41,12 +41,13 @@ from . import (
 )
 from .agent import OutputLimit, build_agent, call
 from .claude_code import ClaudeCodeEngine
+from .codex import CodexError, CodexTask
 from .config import CONFIG_FILES_ENV, CONFIG_FILENAME, HarnessConfig
 from .context import HarnessContext
 from .exec_target import ExecError, ExecTarget, KubectlTarget, LocalTarget
 from .gateway_control import GatewayError
 
-ENGINES = ("strands", "claude-code")
+ENGINES = ("strands", "claude-code", "codex")
 
 # Exit codes, so a Job's status means something. Any terminal state -- a PR, a
 # pause, an abandon -- is the harness working as designed, hence success.
@@ -583,10 +584,21 @@ def _fall_back(ctx: HarnessContext) -> None:
 
 def _drive(ctx: HarnessContext, prompt: str, *, resume: bool) -> str | None:
     """Run one headless burst with the configured engine. Returns the usage report."""
-    agents.lead_for(ctx, None if resume else prompt)
+    if ctx.cfg.engine != "codex":
+        agents.lead_for(ctx, None if resume else prompt)
     _fall_back(ctx)
     if note := repo_commands.setup(ctx):
         prompt = f"{prompt}\n\n{note}"
+    if ctx.cfg.engine == "codex":
+        engine = CodexTask(ctx)
+        try:
+            engine.prepare()
+            return engine.headless(prompt)
+        except CodexError as err:
+            raise SystemExit(str(err)) from err
+        finally:
+            engine.cleanup()
+            _project_end(ctx)
     if ctx.cfg.engine == "claude-code":
         engine = ClaudeCodeEngine(ctx)
         try:
@@ -878,6 +890,8 @@ def _replay_checkout(ctx: HarnessContext, base: str, head: str) -> dict[str, str
 
 def cmd_chat(args: argparse.Namespace) -> int:
     def body(ctx: HarnessContext) -> str | None:
+        if ctx.cfg.engine == "codex":
+            raise SystemExit("Use start, run, or resume for Codex tasks.")
         if _branch_exists(ctx):
             print(git.sync_branch(ctx.target, ctx.branch, remote=ctx.cfg.remote, auth=ctx.auth))
         else:
@@ -1260,7 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = parser.add_argument_group("engine")
     engine.add_argument("--engine", choices=list(ENGINES),
-                        help="strands (default): the harness's own agent. claude-code: Claude Code in the target.")
+                        help="strands (default): the harness's own agent. claude-code or codex: run that CLI in the target.")
     engine.add_argument("--mcp", action="append", metavar="NAME=URL",
                         help="An MCP server the agent connects to, over HTTPS (repeatable; replaces the mcp "
                              "setting): context7=https://mcp.context7.com/mcp. A key in the driver's "

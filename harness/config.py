@@ -164,6 +164,7 @@ class HarnessConfig:
     # --- which agent loop ---
     # strands: the harness's own Strands agent, driven from outside the target.
     # claude-code: Claude Code running inside the target, headless or in tmux.
+    # codex: Codex CLI running inside the target.
     engine: str = "strands"
     # When a burst's lead is on llama.cpp and its server can't be reached as the burst starts (cli._fall_back):
     # "claude-code" runs the burst on Claude Code instead (its credentials, a subscription's token or a key, as for

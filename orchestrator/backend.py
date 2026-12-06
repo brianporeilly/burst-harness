@@ -330,6 +330,7 @@ class PodmanBackend:
                 "git": bool(git.token()),
                 # The forges besides GitHub, and whether each one's token is set (never the token).
                 "forges": {f.name: bool(f.token()) for f in forge.forges(cfg) if f.kind != "github"},
+                "openai_api_key": bool(credentials.get("OPENAI_API_KEY")),
                 "anthropic_api_key": bool(credentials.get("ANTHROPIC_API_KEY")),
                 "claude_oauth_token": bool(credentials.get("CLAUDE_CODE_OAUTH_TOKEN")),
             },
