@@ -141,7 +141,7 @@ def pod(monkeypatch):
 
     monkeypatch.setattr(cluster_session, "_exec", fake_exec)
     monkeypatch.setattr(cluster_session, "_wait_for", lambda target, port, timeout=60: True)
-    monkeypatch.setattr(cluster_session, "terminal_in", lambda run, claude=False: "token-1")
+    monkeypatch.setattr(cluster_session, "terminal_in", lambda run, agent="opencode": "token-1")
     monkeypatch.setattr(KubectlTarget, "missing_commands", lambda self, needed: [])
     monkeypatch.setattr(KubectlTarget, "run_shell", lambda self, command, **kw: subprocess.CompletedProcess(command, 0, "", ""))
     monkeypatch.setattr(Gateway, "register", lambda self, name, body: registered.append((name, body)) or {})
@@ -573,3 +573,19 @@ def test_a_terminal_login_that_fails_says_so(tmp_path, cluster, pod, monkeypatch
         argv, 0, "HTTP/1.1 401 Unauthorized\r\n\r\n" if "/command/login" in argv[-1] else "[]", ""))
     with pytest.raises(SessionError, match="Could not log in to the terminal for the browser: HTTP/1.1 401"):
         cluster_session.start(_cfg(tmp_path, kubectl, session_sign_in=True), "demo", terminal=True)
+
+
+def test_codex_session_routes_only_its_terminal(tmp_path, cluster, pod, monkeypatch):
+    _, kubectl = cluster
+    ran, registered, _ = pod
+    started = []
+    monkeypatch.setattr(cluster_session, "terminal_in", lambda run, *, agent: started.append(agent) or "token-1")
+    cfg = _cfg(tmp_path, kubectl, model_id="")
+    out = cluster_session.start(cfg, "codex", agent="codex")
+    assert started == ["codex"]
+    assert "https://session-codex.internal.example.com/codex" in out
+    assert "codex login --device-auth" in out
+    body = registered[-1][1]
+    assert body["inbound"] == {"session-codex.internal.example.com": 8083}
+    assert "auth.openai.com" in body["allow"] and "chatgpt.com" in body["allow"]
+    assert not any(call["detach"] for call in ran)  # only the terminal launcher starts a UI

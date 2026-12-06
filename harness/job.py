@@ -108,6 +108,8 @@ from strands.types.tools import ToolContext
 from . import agent_sandbox, budget, loops, containers, credentials, cron, mcp, memory, metrics, models, plans, resources
 from .claude_code import REMOTE_DIR as REMOTE_ENV_DIR
 from .claude_code import ClaudeCodeEngine
+from .codex import API_URL as CODEX_API_URL
+from .codex import CodexError, CodexProcess
 from .config import HarnessConfig
 from .context import HarnessContext
 from .exec_target import SubprocessTarget
@@ -120,7 +122,7 @@ REPORT = "report.md"  # in the working directory
 MODES = ("report", "act")
 # What a job runs with unless its job.toml says otherwise.
 JOB_DEFAULTS = {"target": "podman", "engine": "strands", "egress": "allowlist"}
-ENGINES = ("strands", "claude-code", "opencode")
+ENGINES = ("strands", "claude-code", "opencode", "codex")
 # engine=opencode: the job's rules, which its config points it at.
 OPENCODE_RULES = "/tmp/burst-harness/job-rules.md"
 SLACK_API = "https://slack.com/api/chat.postMessage"
@@ -433,6 +435,8 @@ def write_rules(spec: JobSpec, cfg: HarnessConfig) -> tuple[dict[str, str], ...]
         model = ({"host": endpoint.host, "method": "POST", "path": f"{path}/v1/messages*"},)
     elif cfg.engine == "claude-code":
         model = ANTHROPIC_WRITES
+    elif cfg.engine == "codex":
+        model = ({"host": urlsplit(CODEX_API_URL).netloc, "method": "POST", "path": "/v1/responses"},)
     elif cfg.engine == "opencode":
         config = session.opencode_config(cfg)
         if config and "provider" in config:
@@ -770,7 +774,29 @@ def _opencode(ctx: HarnessContext, spec: JobSpec, *, has_scripts: bool) -> tuple
     return None, "opencode ended without writing a report"
 
 
-ENGINE_RUNS = {"strands": _strands, "claude-code": _claude_code, "opencode": _opencode}
+def _codex(ctx: HarnessContext, spec: JobSpec, *, has_scripts: bool) -> tuple[str | None, str]:
+    engine = CodexProcess(ctx)
+    try:
+        engine.prepare()
+        rules = _rules(engine.target, spec, has_scripts=has_scripts, file=True)
+        prompt = spec.prompt
+        for _ in range(ctx.cfg.max_fixup_attempts + 1):
+            ok = engine.run(f"{rules}\n\n{prompt}", no_repo=True)
+            if reason := budget.of(ctx).reason:
+                return None, reason
+            if not ok:
+                return None, "Codex did not complete its turn"
+            if text := _written_report(engine.target):
+                return text, ""
+            prompt = f"{spec.prompt}\n\n" + NO_REPORT.format(report=f"{engine.target.repo}/{REPORT}")
+        return None, "Codex ended without writing a report"
+    except CodexError as err:
+        return None, str(err)
+    finally:
+        engine.cleanup()
+
+
+ENGINE_RUNS = {"strands": _strands, "claude-code": _claude_code, "opencode": _opencode, "codex": _codex}
 
 
 def _copy_scripts(target: SubprocessTarget, source: Path) -> None:

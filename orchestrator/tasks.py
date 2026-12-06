@@ -277,8 +277,6 @@ class TaskRunner:
         engine = str(raw.get("engine") or self.base.engine)
         if engine not in ENGINES:
             raise TasksError(f"The engine is one of {', '.join(ENGINES)}.")
-        if engine == "codex" and not url:
-            raise TasksError("Codex tasks require a repository.")
         git_credential = _credential(raw, "git_credential", url)
         reviewer_credential = _credential(raw, "reviewer_credential", url)
         base_branch = str(raw.get("base_branch") or "").strip()

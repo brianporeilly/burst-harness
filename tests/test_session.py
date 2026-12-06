@@ -245,3 +245,21 @@ def test_sessions_run_on_docker_only_when_that_is_the_target(monkeypatch):
     for target in ("local", "podman", "kubectl"):
         session.use(target)
         assert session.BINARY == "podman"
+
+
+def test_codex_has_its_own_zellij_layout_and_url(tmp_path):
+    calls = []
+
+    def run(*argv, detach=False):
+        calls.append(argv)
+        if argv[:2] == ("sh", "-c") and not detach:
+            return subprocess.run(argv, env={**os.environ, "HOME": str(tmp_path)}, capture_output=True, text=True,
+                                  check=False)
+        return subprocess.CompletedProcess(argv, 0, "token 01234567-89ab-cdef-0123-456789abcdef", "")
+
+    assert session.terminal_in(run, agent="codex") == "01234567-89ab-cdef-0123-456789abcdef"
+    layout = tmp_path / ".config/zellij/layouts/harness-codex.kdl"
+    assert "codex --profile burst-session" in layout.read_text()
+    assert ("zellij", "--layout", "harness-codex", "attach", "--create-background", "codex") in calls
+    record = {"agent": "codex", "bind": "127.0.0.1", "port": 4200, "terminal": {"port": 4200, "path": "codex"}}
+    assert session.urls(record) == {"terminal": "http://127.0.0.1:4200/codex", "ui": "http://127.0.0.1:4200/codex"}

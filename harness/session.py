@@ -70,9 +70,10 @@ from urllib.parse import quote, urlsplit
 
 from . import containers, credentials, git, mcp
 from .agent_sandbox import REQUIRED_COMMANDS
+from .codex import mcp_config as codex_mcp_config
 from .config import HarnessConfig
 from .containers import ContainerError
-from .exec_target import DockerTarget
+from .exec_target import DockerTarget, SubprocessTarget
 
 # The container runtime sessions run on: podman unless `use` says docker.
 BINARY = "podman"
@@ -88,16 +89,19 @@ TERMINAL_PORT = 8083
 ZELLIJ_CONFIG = 'web_server true\nweb_sharing "on"\nshow_startup_tips false\nshow_release_notes false\n'
 # What the harness wrote before, without it: replaced, where nobody has edited it.
 OLD_ZELLIJ_CONFIG = "web_server true\nshow_startup_tips false\nshow_release_notes false\n"
-AGENTS = ("opencode", "claude-code")
+AGENTS = ("opencode", "claude-code", "codex")
+TERMINAL_AGENTS = {"claude-code": "Claude Code", "codex": "Codex"}
+CODEX_SESSION_HOSTS = ("auth.openai.com", "chatgpt.com")
+CODEX_SIGN_IN = "Sign in with device code in the Codex terminal, or run codex login --device-auth."
+TERMINAL_COMMANDS = {"claude-code": "claude", "codex": "codex --profile burst-session"}
 # opencode fetches its catalog of models (names, limits, prices) from here when it starts.
 OPENCODE_HOSTS = ("models.opencode.ai",)
 # The zellij session the terminal opens on, started in the workspace before the
 # web server, so the browser goes straight to it rather than to zellij's session
-# picker. A Claude Code session's runs `claude` (this layout), falling back to a
-# shell when it exits; an opencode session's is a plain shell.
+# picker. Terminal agents fall back to a shell when they exit.
 CLAUDE_ZELLIJ_SESSION = "claude"
 SHELL_ZELLIJ_SESSION = "shell"
-CLAUDE_LAYOUT = """layout {
+AGENT_LAYOUT = """layout {
     pane size=1 borderless=true { plugin location="tab-bar"; }
     pane command="bash" { args "-lc" "claude; exec bash"; }
     pane size=2 borderless=true { plugin location="status-bar"; }
@@ -348,7 +352,7 @@ def urls(record: dict[str, Any]) -> dict[str, str]:
     found = {}
     if terminal := record.get("terminal"):
         found["terminal"] = f"http://{host}:{terminal['port']}/" + (terminal.get("path") or "")
-    found["ui"] = found["terminal"] if record.get("agent") == "claude-code" \
+    found["ui"] = found["terminal"] if record.get("agent") in TERMINAL_AGENTS \
         else f"http://{host}:{record['port']}/" + record.get("link", "")
     return found
 
@@ -357,8 +361,8 @@ def describe(record: dict[str, Any]) -> str:
     where = urls(record)["ui"]
     if record["bind"] == "0.0.0.0":
         where += f"  (and on this machine's other addresses, port {record['port']})"
-    if record.get("agent") == "claude-code":
-        lines = [f"  UI:        {where}  (Claude Code, in a terminal)", f"  token:     {record['terminal']['token']}"]
+    if record.get("agent") in TERMINAL_AGENTS:
+        lines = [f"  UI:        {where}  ({TERMINAL_AGENTS[record["agent"]]}, in a terminal)", f"  token:     {record['terminal']['token']}"]
     else:
         lines = [f"  UI:        {where}", f"  user:      {UI_USER}", f"  password:  {record['password']}"]
     if record.get("allow"):
@@ -366,7 +370,7 @@ def describe(record: dict[str, Any]) -> str:
     limits = [f"{what} {record[key]}s" for what, key in (("idle", "idle"), ("lifetime", "lifetime")) if record.get(key)]
     if limits:
         lines.append(f"  stops:     after {', '.join(limits)}")
-    if (terminal := record.get("terminal")) and record.get("agent") != "claude-code":
+    if (terminal := record.get("terminal")) and record.get("agent") not in TERMINAL_AGENTS:
         lines += [f"  terminal:  {urls(record)['terminal']}", f"  token:     {terminal['token']}"]
     return "\n".join(lines)
 
@@ -385,16 +389,24 @@ def claude_json(cfg: HarnessConfig) -> dict[str, str]:
     return {"CLAUDE_JSON": json.dumps(mcp.claude(cfg))} if mcp.servers(cfg) else {}
 
 
-def terminal_session(claude: bool) -> str:
-    return CLAUDE_ZELLIJ_SESSION if claude else SHELL_ZELLIJ_SESSION
+def prepare_codex_session(target: SubprocessTarget, cfg: HarnessConfig, *, home: str) -> None:
+    """Write the session profile while keeping the user's existing Codex settings and login."""
+    model = f"model = {json.dumps(cfg.model_id)}\n" if cfg.model_id not in ("", HarnessConfig.model_id) else ""
+    profile = model + "check_for_update_on_startup = false\n" + codex_mcp_config(cfg)
+    directory = shlex.quote(f"{home}/.codex")
+    target.run_shell(f'umask 077 && mkdir -p {directory} && cat > {directory}/burst-session.config.toml',
+                     stdin=profile, cwd="/")
 
 
-def start_terminal(box: str, workdir: str, *, env: dict[str, str] | None = None, claude: bool = False) -> str:
+def terminal_session(agent: str) -> str:
+    return {"claude-code": CLAUDE_ZELLIJ_SESSION, "codex": "codex"}.get(agent, SHELL_ZELLIJ_SESSION)
+
+
+def start_terminal(box: str, workdir: str, *, env: dict[str, str] | None = None, agent: str = "opencode") -> str:
     """Start zellij's web server and the relay in front of it. Returns a new login token.
 
     `env` is passed, by name, to zellij and so to every shell it opens. A zellij
-    session is started in `workdir` for the browser to attach to: running
-    Claude Code with `claude`, a shell otherwise.
+    session is started in `workdir` for the browser to attach to.
     """
     env = env or {}
 
@@ -402,19 +414,21 @@ def start_terminal(box: str, workdir: str, *, env: dict[str, str] | None = None,
         names = [arg for key in env for arg in ("-e", key)]
         return _podman("exec", *(["--detach"] if detach else []), "--workdir", workdir, *names, box, *argv, env=env)
 
-    return terminal_in(run, claude=claude)
+    return terminal_in(run, agent=agent)
 
 
-def terminal_in(run: Callable[..., subprocess.CompletedProcess[str]], *, claude: bool = False) -> str:
+def terminal_in(run: Callable[..., subprocess.CompletedProcess[str]], *, agent: str = "opencode") -> str:
     """start_terminal's work, given `run(*argv, detach=False)`, which runs a command in the sandbox."""
     # zellij will not start its web server without a config file. One you have
     # edited (it is in the home volume) is left alone.
     kdl = '"$HOME/.config/zellij/config.kdl"'
     setup = (f'mkdir -p "$HOME/.config/zellij" && {{ [ -f {kdl} ] && ! printf %s {shlex.quote(OLD_ZELLIJ_CONFIG)} | '
              f'cmp -s - {kdl} || printf %s {shlex.quote(ZELLIJ_CONFIG)} > {kdl}; }}')
-    if claude:
-        layout = '"$HOME/.config/zellij/layouts/harness-claude.kdl"'
-        setup += f' && mkdir -p "$HOME/.config/zellij/layouts" && printf %s {shlex.quote(CLAUDE_LAYOUT)} > {layout}'
+    layout_name = f"harness-{terminal_session(agent)}"
+    if command := TERMINAL_COMMANDS.get(agent):
+        layout = f'"$HOME/.config/zellij/layouts/{layout_name}.kdl"'
+        content = AGENT_LAYOUT.replace("claude; exec bash", command + "; exec bash")
+        setup += f' && mkdir -p "$HOME/.config/zellij/layouts" && printf %s {shlex.quote(content)} > {layout}'
     if (proc := run("sh", "-c", setup)).returncode != 0:
         raise SessionError(f"Could not write zellij's config: {proc.stderr.strip()}")
     for command in (f"exec zellij web --start --port {ZELLIJ_PORT} >> /tmp/zellij-web.log 2>&1",
@@ -423,9 +437,9 @@ def terminal_in(run: Callable[..., subprocess.CompletedProcess[str]], *, claude:
             raise SessionError(f"Could not start the terminal: {proc.stderr.strip()}")
     # A fresh one each start: zellij would otherwise offer to resurrect the last
     # container's, with its commands waiting for a keypress.
-    session = terminal_session(claude)
+    session = terminal_session(agent)
     run("zellij", "delete-session", "--force", session)
-    proc = run("zellij", *(("--layout", "harness-claude") if claude else ()), "attach", "--create-background", session)
+    proc = run("zellij", *(("--layout", layout_name) if agent in TERMINAL_AGENTS else ()), "attach", "--create-background", session)
     if proc.returncode != 0:
         raise SessionError(f"Could not start the terminal's zellij session: {(proc.stderr or proc.stdout).strip()}")
     # Tokens are shown once and stored hashed, so each start makes a fresh one
@@ -467,13 +481,13 @@ def launch(
     agent = agent or record.get("agent") or "opencode"
     if agent not in AGENTS:
         raise SessionError(f"A session's agent is one of {', '.join(AGENTS)} (got {agent!r}).")
-    claude = agent == "claude-code"
+    terminal_ui = agent in TERMINAL_AGENTS
     allowed = list(dict.fromkeys(allow if allow is not None else record.get("allow") or []))
     # Whatever is left of an earlier run goes; the volumes are what carry over.
     _target(cfg, name, WORKSPACE).release()
 
-    if claude:
-        config, endpoint = None, ()
+    if terminal_ui:
+        config, endpoint = None, CODEX_SESSION_HOSTS if agent == "codex" else ()
     elif config_file:
         try:
             config = json.loads(Path(config_file).expanduser().read_text())
@@ -485,12 +499,13 @@ def launch(
     else:
         config = opencode_config(cfg)
         endpoint = model_endpoint(config)
-    if not claude:
+    if not terminal_ui:
         endpoint = (*endpoint, *OPENCODE_HOSTS)
 
     # A session is reached through its gateway, so it always has one. Its model
     # calls come from the container, which is what `--egress-inject model` is for.
-    cfg = replace(cfg, egress="log" if cfg.egress == "open" else cfg.egress, engine="opencode")
+    cfg = replace(cfg, egress="log" if cfg.egress == "open" else cfg.egress,
+                  engine="codex" if agent == "codex" else "opencode")
     if record and bool(record.get("root")) != cfg.container_root:
         raise SessionError(
             f"Session {name} was created {'with' if record.get('root') else 'without'} --root, and its files are "
@@ -509,8 +524,8 @@ def launch(
     had_terminal = record.get("terminal") or {}
     if terminal is None:
         terminal = bool(had_terminal)
-    if claude:
-        # Claude Code's UI is the terminal, so the session's port is the terminal's.
+    if terminal_ui:
+        # The session uses the terminal as its primary UI.
         terminal, terminal_port = True, port
         inbound = [(bind, port, TERMINAL_PORT)]
     else:
@@ -539,7 +554,7 @@ def launch(
                                              network_args=[*flags, *label, *mounts])[1:], *wait)
         if proc.returncode != 0:
             raise SessionError(f"{BINARY} run {cfg.image} failed: {proc.stderr.strip()}")
-        needed = (*REQUIRED_COMMANDS, "claude" if claude else "opencode", *(("zellij", "socat") if terminal else ()))
+        needed = (*REQUIRED_COMMANDS, TERMINAL_COMMANDS[agent].split()[0] if terminal_ui else "opencode", *(("zellij", "socat") if terminal else ()))
         if missing := target.missing_commands(needed):
             raise SessionError(f"{cfg.image} is missing: {', '.join(missing)}. See images/sandbox/Containerfile.")
         if cfg.egress_inject or mcp.inject_rules(cfg):
@@ -552,7 +567,10 @@ def launch(
             else:
                 auth = () if "git" in cfg.egress_inject else git.auth_args(cfg.repo_url, cfg)
                 notes.append(git.clone(target, cfg.repo_url, auth=auth))
-        if claude:
+        if agent == "codex":
+            prepare_codex_session(target, cfg, home=HOME)
+            notes.append(CODEX_SIGN_IN)
+        elif agent == "claude-code":
             # burst-sandbox-init composed Claude Code's config at start; the MCP servers are added to it.
             if extra := claude_json(cfg):
                 proc = _podman("exec", "-e", "CLAUDE_JSON", box, "burst-sandbox-init", env=extra)
@@ -572,7 +590,7 @@ def launch(
         # environment: they are in neither a command line nor the container's
         # own configuration.
         link = ""
-        if not claude:
+        if not terminal_ui:
             serve = f"exec opencode web --hostname 0.0.0.0 --port {UI_PORT} >> /tmp/opencode.log 2>&1"
             secret_env = {"OPENCODE_SERVER_PASSWORD": password, **model_env(cfg)}
             proc = _podman("exec", "--detach", "--workdir", repo, *(arg for key in secret_env for arg in ("-e", key)),
@@ -583,12 +601,12 @@ def launch(
                 log = target.run_shell("tail -n 20 /tmp/opencode.log", check=False, cwd="/").stdout.strip()
                 raise SessionError(f"opencode's UI did not come up on port {port}.\n{log}")
             link = open_in(_opencode_api(f"http://{_local(bind)}:{port}", password), repo, name, notes)
-        elif not claude_env(cfg):
+        elif agent == "claude-code" and not claude_env(cfg):
             notes.append(f"No Claude Code credential on the driver ({', '.join(CLAUDE_ENV[:2])}): log in from "
                          "the terminal, or start the session again with one set.")
         token = ""
         if terminal:
-            token = start_terminal(box, repo, env=claude_env(cfg) if claude else None, claude=claude)
+            token = start_terminal(box, repo, env=claude_env(cfg) if agent == "claude-code" else None, agent=agent)
             if not _wait_for_ui(bind, terminal_port):
                 log = target.run_shell("tail -n 20 /tmp/zellij-web.log", check=False, cwd="/").stdout.strip()
                 raise SessionError(f"The terminal did not come up on port {terminal_port}.\n{log}")
@@ -603,7 +621,7 @@ def launch(
         "root": cfg.container_root, **limits, "agent": agent, "allow": allowed, "link": link,
     }
     if terminal:
-        record["terminal"] = {"port": terminal_port, "token": token, "path": terminal_session(claude)}
+        record["terminal"] = {"port": terminal_port, "token": token, "path": terminal_session(agent)}
     save_record(cfg, name, record)
     return record, notes, False
 

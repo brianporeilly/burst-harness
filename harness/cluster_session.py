@@ -97,7 +97,11 @@ from .exec_target import KubectlTarget
 from .gateway_control import Gateway, GatewayError, registration, save_events
 from .session import (
     AGENTS,
+    CODEX_SESSION_HOSTS,
+    CODEX_SIGN_IN,
     OPENCODE_HOSTS,
+    TERMINAL_AGENTS,
+    TERMINAL_COMMANDS,
     TERMINAL_PORT,
     UI_PORT,
     UI_USER,
@@ -112,6 +116,7 @@ from .session import (
     open_in,
     opencode_config,
     opencode_file,
+    prepare_codex_session,
     record_path,
     seconds,
     terminal_in,
@@ -136,10 +141,10 @@ def claim_name(name: str) -> str:
     return f"session-{name}"
 
 
-def hosts(cfg: HarnessConfig, name: str, *, claude: bool, terminal: bool) -> dict[str, int]:
+def hosts(cfg: HarnessConfig, name: str, *, terminal_ui: bool, terminal: bool) -> dict[str, int]:
     """Each host name the session answers to, and the port in the sandbox it goes to."""
     base = f"session-{name}"
-    if claude:
+    if terminal_ui:
         return {f"{base}.{cfg.session_domain}": TERMINAL_PORT}
     found = {f"{base}.{cfg.session_domain}": UI_PORT}
     if terminal:
@@ -432,14 +437,14 @@ def launch(
     agent = agent or record.get("agent") or "opencode"
     if agent not in AGENTS:
         raise SessionError(f"A session's agent is one of {', '.join(AGENTS)} (got {agent!r}).")
-    claude = agent == "claude-code"
+    terminal_ui = agent in TERMINAL_AGENTS
     allowed = list(dict.fromkeys(allow if allow is not None else record.get("allow") or []))
     if terminal is None:
         terminal = bool(record.get("terminal"))
-    terminal = terminal or claude
+    terminal = terminal or terminal_ui
 
-    if claude:
-        config, endpoint = None, ()
+    if terminal_ui:
+        config, endpoint = None, CODEX_SESSION_HOSTS if agent == "codex" else ()
     elif config_file:
         try:
             config = json.loads(Path(config_file).expanduser().read_text())
@@ -451,11 +456,12 @@ def launch(
     else:
         config = opencode_config(cfg)
         endpoint = model_endpoint(config)
-    if not claude:
+    if not terminal_ui:
         endpoint = (*endpoint, *OPENCODE_HOSTS)
 
-    cfg = replace(cfg, egress="log" if cfg.egress == "open" else cfg.egress, engine="opencode")
-    names = hosts(cfg, name, claude=claude, terminal=terminal)
+    cfg = replace(cfg, egress="log" if cfg.egress == "open" else cfg.egress,
+                  engine="codex" if agent == "codex" else "opencode")
+    names = hosts(cfg, name, terminal_ui=terminal_ui, terminal=terminal)
     # Worked out before claiming, so a setting that cannot be used claims nothing.
     try:
         idle_after = seconds(idle) if idle is not None else int(record.get("idle") or 0)
@@ -503,7 +509,7 @@ def launch(
     except GatewayError as err:
         raise SessionError(str(err)) from err
 
-    needed = (*REQUIRED_COMMANDS, "curl", "claude" if claude else "opencode", *(("zellij", "socat") if terminal else ()))
+    needed = (*REQUIRED_COMMANDS, "curl", TERMINAL_COMMANDS[agent].split()[0] if terminal_ui else "opencode", *(("zellij", "socat") if terminal else ()))
     if absent := target.missing_commands(needed):
         raise SessionError(f"{sandbox}'s image is missing: {', '.join(absent)}. See images/sandbox/Containerfile.")
     notes = [f"Egress: {summary}."]
@@ -518,7 +524,10 @@ def launch(
     link = ""
     # Whatever ran in this pod before (a session started again while running) goes first.
     _exec(target, ("sh", "-c", "pkill -f 'opencode web' ; pkill -f 'zellij web' ; pkill -f 'socat TCP-LISTEN' ; true"))
-    if claude:
+    if agent == "codex":
+        prepare_codex_session(target, cfg, home=HOME)
+        notes.append(CODEX_SIGN_IN)
+    elif agent == "claude-code":
         # Claude Code's config is composed in $HOME, which here is on the workspace.
         _exec(target, ("burst-sandbox-init",), env=claude_json(cfg))
         if not claude_env(cfg):
@@ -540,9 +549,9 @@ def launch(
         link = open_in(_opencode_api(target, password), target.repo, name, notes)
     token = ""
     if terminal:
-        env = claude_env(cfg) if claude else {}
+        env = claude_env(cfg) if agent == "claude-code" else {}
         token = terminal_in(lambda *argv, detach=False: _exec(target, argv, env=env, detach=detach,
-                                                             workdir=target.repo), claude=claude)
+                                                             workdir=target.repo), agent=agent)
         if not _wait_for(target, TERMINAL_PORT):
             log = target.run_shell("tail -n 20 /tmp/zellij-web.log", check=False, cwd="/").stdout.strip()
             raise SessionError(f"The terminal did not come up in {sandbox}.\n{log}")
@@ -550,7 +559,9 @@ def launch(
     owner = {"name": claim, "uid": existing["metadata"]["uid"]}
     started = datetime.now(timezone.utc)
     if cfg.session_sign_in:
-        credentials = {UI_PORT: ("Authorization", "Basic " + base64.b64encode(f"{UI_USER}:{password}".encode()).decode())}
+        credentials = {} if terminal_ui else {
+            UI_PORT: ("Authorization", "Basic " + base64.b64encode(f"{UI_USER}:{password}".encode()).decode())}
+
         if terminal:
             credentials[TERMINAL_PORT] = ("Cookie", _terminal_cookie(target, token))
         for item in credential_manifests(name, owner, names, credentials,
@@ -568,7 +579,7 @@ def launch(
         "agent": agent, "allow": allowed, "link": link, "sign_in": cfg.session_sign_in,
     }
     if terminal:
-        record["terminal"] = {"token": token, "path": terminal_session(claude)}
+        record["terminal"] = {"token": token, "path": terminal_session(agent)}
     save_record(cfg, name, record, owner)
     return record, notes, how
 
@@ -578,15 +589,15 @@ def urls(record: dict[str, Any]) -> dict[str, str]:
     found = {}
     if terminal := record.get("terminal"):
         found["terminal"] = by_port[TERMINAL_PORT] + (terminal.get("path") or "")
-    found["ui"] = found["terminal"] if record.get("agent") == "claude-code" else by_port[UI_PORT] + record.get("link", "")
+    found["ui"] = found["terminal"] if record.get("agent") in TERMINAL_AGENTS else by_port[UI_PORT] + record.get("link", "")
     return found
 
 
 def describe(record: dict[str, Any]) -> str:
     where = urls(record)
     signed = bool(record.get("sign_in"))  # the cluster signs you in, and adds the UI's own login
-    if record.get("agent") == "claude-code":
-        lines = [f"  UI:        {where['ui']}  (Claude Code, in a terminal)"]
+    if record.get("agent") in TERMINAL_AGENTS:
+        lines = [f"  UI:        {where['ui']}  ({TERMINAL_AGENTS[record["agent"]]}, in a terminal)"]
         lines += [] if signed else [f"  token:     {record['terminal']['token']}"]
     else:
         lines = [f"  UI:        {where['ui']}"]
@@ -599,7 +610,7 @@ def describe(record: dict[str, Any]) -> str:
         lines.append(f"  suspended: after {record['idle']}s with nothing going in or out (`harness session reap`)")
     if record.get("lifetime"):
         lines.append(f"  deleted:   {record['lifetime']}s after it was first claimed")
-    if (terminal := record.get("terminal")) and record.get("agent") != "claude-code":
+    if (terminal := record.get("terminal")) and record.get("agent") not in TERMINAL_AGENTS:
         lines += [f"  terminal:  {where['terminal']}", *([] if signed else [f"  token:     {terminal['token']}"])]
     return "\n".join(lines)
 

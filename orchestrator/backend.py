@@ -102,6 +102,8 @@ class SessionSpec:
         if spec.repo_url and not spec.repo_url.startswith("https://"):
             raise SpecError("The repo must be an https:// URL: a session reaches the network only through its gateway.")
         check_model(spec.provider, spec.base_url, spec.model)
+        if spec.agent == "codex" and (spec.provider not in ("", "openai") or spec.base_url or "model" in spec.inject):
+            raise SpecError("Codex sessions use Codex sign-in and its default API endpoint.")
         return spec
 
     def overrides(self, base: HarnessConfig) -> dict[str, Any]:
@@ -110,6 +112,9 @@ class SessionSpec:
             "repo_url": self.repo_url, "egress": self.egress, "egress_inject": self.inject,
             "container_root": self.root, "mcp": self.mcp,
         }
+        if self.agent == "codex":
+            chosen["model_id"] = self.model
+            return {key: value for key, value in chosen.items() if value is not None}
         return {key: value for key, value in chosen.items() if value is not None} | model_choice(
             base, self.provider, self.base_url, self.model, self.context_window, servers=("llamacpp", "openai"))
 
