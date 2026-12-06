@@ -587,5 +587,5 @@ def test_codex_session_routes_only_its_terminal(tmp_path, cluster, pod, monkeypa
     assert "codex login --device-auth" in out
     body = registered[-1][1]
     assert body["inbound"] == {"session-codex.internal.example.com": 8083}
-    assert "auth.openai.com" in body["allow"] and "chatgpt.com" in body["allow"]
+    assert {"auth.openai.com", "chatgpt.com"} <= set(body["allow"])
     assert not any(call["detach"] for call in ran)  # only the terminal launcher starts a UI
