@@ -37,6 +37,7 @@ class Transcript:
         self.tools: list[dict[str, Any]] = []
         self.models: list[dict[str, Any]] = []
         self._claude: dict[str, Any] | None = None  # the Claude Code lead's entry
+        self._codex: dict[str, Any] | None = None
         self._claude_tools: dict[str, dict[str, Any]] = {}
         self.cuts: list[dict[str, Any]] = []
 
@@ -124,6 +125,12 @@ class Transcript:
                 call["seconds"] = round(self._at() - call["at"], 2)
                 call["status"] = "error" if block.get("is_error") else "success"
                 self.tools.append(call)
+
+    def codex(self, event: dict[str, Any]) -> None:
+        """Record a Codex CLI JSONL event or the prompt that started it."""
+        if self._codex is None:
+            self._codex = self._entry("lead", "codex")
+        self._codex["messages"].append((self._at(), event))
 
     def empty(self) -> bool:
         return not any(entry["messages"] for entry in self.agents)

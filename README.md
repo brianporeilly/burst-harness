@@ -65,6 +65,17 @@ fresh conversation (below, "Every burst starts from the repo"). Exit status: `0`
 a headless run stopped on a question for the user, `1` otherwise. The last line of
 output is `HARNESS_RESULT {json}` with the slug, branch, state, PR URL, and claim.
 
+**Codex tasks.** Choose Codex in the orchestrator's New task form, or run
+`harness --engine codex --repo /path/to/repo run SLUG --task "…"`. Set an API
+key in the orchestrator's Settings or the driver's `OPENAI_API_KEY` environment
+variable. Use a sandbox image that includes the Codex CLI, or install it on a
+local or SSH target. Each burst reads its task record and git state. Codex
+writes the outcome, and Burst applies it through the same checks and terminal
+states as other engines. The transcript includes Codex stream events and the
+usage reported per turn. The wall-time budget and sandbox deadline apply.
+Per-model-call and dollar budgets require an engine that reports those
+counters, so leave them at zero for Codex.
+
 **Run metrics.** `HARNESS_RESULT` (and a job's `HARNESS_JOB`) carries the
 burst's numbers in `metrics`, for whatever launched it to read rather than
 scrape from the log:

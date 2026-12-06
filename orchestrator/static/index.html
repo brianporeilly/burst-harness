@@ -128,7 +128,7 @@
       <div class="grid2">
         <label>Engine
           <select name="engine"><option value="strands">Strands (the harness's own agent)</option>
-            <option value="claude-code">Claude Code</option></select>
+            <option value="claude-code">Claude Code</option><option value="codex">Codex</option></select>
         </label>
         <label>Provider
           <select name="provider">
@@ -1044,6 +1044,7 @@ async function refreshTasks() {
 // The engine, and the provider and model it ran with: the task's own, or the orchestrator's at the time.
 const modelLabel = (t) => {
   const uses = t.uses || { provider: t.provider, model: t.model };  // tasks from before `uses`
+  if (t.engine === "codex") return "Codex" + (t.model ? ` · ${t.model}` : "");
   if (t.engine === "claude-code") return "Claude Code" + (uses.model ? ` · ${uses.model}` : "");
   const provider = providerName[uses.provider] || uses.provider || "default model";
   return `Strands · ${provider}${uses.model ? ` ${uses.model}` : ""}${uses.agent ? ` (agent ${uses.agent})` : ""}`;
@@ -1411,21 +1412,24 @@ document.getElementById("task-cancel").onclick = () => {
 function taskModelFields() {
   if (!defaults) return;
   const claude = taskForm.engine.value === "claude-code";
+  const codex = taskForm.engine.value === "codex";
   const endpoint = claude && defaults.claude_endpoint;
-  const provider = claude && !endpoint ? "anthropic" : taskForm.provider.value || defaults.provider;
+  const provider = codex ? "openai" : claude && !endpoint ? "anthropic" : taskForm.provider.value || defaults.provider;
   const own = provider === defaults.provider && !(claude && !endpoint && defaults.provider !== "anthropic");
-  taskForm.provider.disabled = claude;
-  taskForm.base_url.disabled = claude;
+  taskForm.provider.disabled = claude || codex;
+  taskForm.base_url.disabled = claude || codex;
   // Only a server of your own needs its URL; Anthropic, the other built-ins and a plugin know theirs. openai is
   // OpenAI's own API without one, or any compatible server's with it.
   const server = ["llamacpp", "openai"].includes(provider);
   taskForm.base_url.required = !own && provider === "llamacpp";
   taskForm.base_url.placeholder = own ? (defaults.base_url ? `default (${defaults.base_url})` : "the provider's own") : provider === "anthropic" ? "Anthropic's own" : provider === "openai" ? "OpenAI's own, or a compatible server's" : server ? "http://llm.lan:8080" : "the provider's own";
-  taskForm.model.placeholder = own ? `default (${defaults.model})` : provider === "anthropic" ? "default (claude-opus-5-5)" : provider === "llamacpp" ? "the server's model" : "pick or type one";
+  taskForm.model.placeholder = codex ? "Codex default" : own ? `default (${defaults.model})` : provider === "anthropic" ? "default (claude-opus-5-5)" : provider === "llamacpp" ? "the server's model" : "pick or type one";
   taskForm.context_window.placeholder = own ? `default (${defaults.context_window})` : "default (1000000)";
   const held = credentialsHeld;
   const key = held.anthropic_api_key || (claude && held.claude_oauth_token);
-  document.getElementById("task-model-note").textContent = endpoint
+  document.getElementById("task-model-note").textContent = codex
+    ? (held.openai_api_key ? "API key configured" : "Add an API key in Settings.")
+    : endpoint
     ? `Claude Code uses provider ${defaults.provider}'s own endpoint and token.`
     : claude
     ? `Claude Code uses Anthropic, with the orchestrator's ${held.claude_oauth_token ? "Claude token ✓" : held.anthropic_api_key ? "Anthropic key ✓" : "Claude token or Anthropic key, and it has neither ✗"}.`
@@ -1444,8 +1448,8 @@ function taskModelFields() {
     });
   }
   taskProvider = provider;
-  taskSettingsFields(claude);
-  suggestModels(taskForm.model, ...(claude && !endpoint ? ["anthropic", ""] : providerAsked(taskForm.provider.value, taskForm.base_url.value.trim())),
+  taskSettingsFields(claude || codex);
+  suggestModels(taskForm.model, ...(codex ? ["openai", ""] : claude && !endpoint ? ["anthropic", ""] : providerAsked(taskForm.provider.value, taskForm.base_url.value.trim())),
                 claude ? "claude-code" : "");
   // The reviewer: Claude Code (a review without a profile runs on it), or a profile's name typed.
   suggestModels(taskForm.auto_review_model, "anthropic", "", "claude-code");
@@ -1514,7 +1518,7 @@ function taskSettingsFields(claude) {
     ...examples.flatMap((example, i) => [i ? " " : "", el("button", { type: "button", class: "chip", onclick: () => {
       if (setTaskParams((found) => Object.assign(found, structuredClone(example)))) taskFieldsFromParams();
     } }, JSON.stringify(example))]));
-  taskFieldsFromParams();
+  if (taskForm.engine.value !== "codex") taskFieldsFromParams();
   // A llama-server can say what it is; the others cannot be asked.
   document.getElementById("task-probe-row").classList.toggle("hidden", claude || !["llamacpp", "openai"].includes(taskProvider));
 }
@@ -1529,7 +1533,7 @@ taskForm.thinking.onchange = () => {
   });
 };
 taskForm.effort.onchange = () => {
-  if (taskProvider !== "openai") return;
+  if (taskProvider !== "openai" || taskForm.engine.value === "codex") return;
   const effort = taskForm.effort.value;
   setTaskParams((found) => { if (effort) found.reasoning_effort = effort; else delete found.reasoning_effort; });
 };
@@ -1572,9 +1576,12 @@ taskForm.onsubmit = async (event) => {
   data.setup = taskForm.setup.checked;
   data.notify = !document.getElementById("task-notify").hidden && taskForm.notify.checked;
   // Only Anthropic takes effort and thinking as settings; elsewhere they are in the JSON already.
-  if (taskProvider !== "anthropic") { delete data.effort; delete data.thinking; }
-  if (taskForm.engine.value === "claude-code") { delete data.max_tokens; delete data.model_params; delete data.thinking; }
-  if (taskForm.engine.value !== "claude-code" && taskParams() === null) {
+  if (taskProvider !== "anthropic") {
+    if (taskForm.engine.value !== "codex") delete data.effort;
+    delete data.thinking;
+  }
+  if (["claude-code", "codex"].includes(taskForm.engine.value)) { delete data.max_tokens; delete data.model_params; delete data.thinking; }
+  if (!["claude-code", "codex"].includes(taskForm.engine.value) && taskParams() === null) {
     error.textContent = "The extra request parameters aren't a JSON object."; return;
   }
   delete data.mcp_other;

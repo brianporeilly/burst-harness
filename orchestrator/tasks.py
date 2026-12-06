@@ -107,7 +107,7 @@ INSTRUCTIONS_CHARS, EXCLUDED, REPLAY_MINUTES, REPLAY_CALLS = 20000, 50, 240, 500
 SHORT_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 URL_REPO = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9._/-]+")
 BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,100}")
-ENGINES = ("strands", "claude-code")
+ENGINES = ("strands", "claude-code", "codex")
 RESULT = "HARNESS_RESULT "
 SANDBOX_LINE = "HARNESS_SANDBOX "  # which sandbox the gateway knows a burst by (harness/agent_sandbox.py)
 EGRESS_MODES = ("allowlist", "log")
@@ -277,6 +277,8 @@ class TaskRunner:
         engine = str(raw.get("engine") or self.base.engine)
         if engine not in ENGINES:
             raise TasksError(f"The engine is one of {', '.join(ENGINES)}.")
+        if engine == "codex" and not url:
+            raise TasksError("Codex tasks require a repository.")
         git_credential = _credential(raw, "git_credential", url)
         reviewer_credential = _credential(raw, "reviewer_credential", url)
         base_branch = str(raw.get("base_branch") or "").strip()
@@ -304,11 +306,20 @@ class TaskRunner:
                     raise SpecError("Claude Code always uses Anthropic (the orchestrator's Claude token or key): "
                                     "leave the provider as it is, or use the Strands engine.")
                 provider = "anthropic"  # and not the orchestrator's other provider's URL or model
+            if engine == "codex":
+                if provider not in ("", "openai") or base_url:
+                    raise SpecError("Codex tasks use the Codex API endpoint.")
+                provider = "openai"
             check_model(provider, base_url, model, task_providers())
             settings = model_settings(raw)
             if engine == "claude-code" and (others := sorted(set(settings) - {"effort"})):
                 raise SpecError(f"Claude Code takes effort alone of the model settings, not {', '.join(others)}.")
-            chosen = model_choice(self.base, provider, base_url, model, context_window, settings)
+            if engine == "codex":
+                if set(settings) - {"effort"}:
+                    raise SpecError("Codex takes effort as its only model setting.")
+                chosen = {"provider": provider, "base_url": "", "model_id": model, **settings}
+            else:
+                chosen = model_choice(self.base, provider, base_url, model, context_window, settings)
         except ValueError as err:  # SpecError is one
             raise TasksError(str(err) if isinstance(err, SpecError) else "The context window is a number of tokens.") from err
         delegate_to = self._delegates(raw)
@@ -951,6 +962,8 @@ class TaskRunner:
         """The orchestrator's settings with the task's model on top: what its burst runs with, for what
         it is granted (a provider plugin's credentials go to the tasks that use it)."""
         cfg = replace(self.base, **self._chosen(record))
+        if record.get("engine") == "codex":
+            cfg = replace(cfg, engine="codex")
         if (review := record.get("review")) and not review.get("profile"):
             cfg = replace(cfg, engine="claude-code")  # Claude Code's review: no model server of the task's to wait for
         if record.get("runner"):
@@ -984,6 +997,9 @@ class TaskRunner:
     def _chosen(self, record: dict[str, Any]) -> dict[str, Any]:
         if record.get("review"):  # the reviewer's model (--model), not the task's
             return {}
+        if record.get("engine") == "codex":
+            return {"provider": "openai", "base_url": "", "model_id": record.get("model") or "",
+                    **(record.get("settings") or {})}
         chosen = model_choice(self.base, record.get("provider") or "", record.get("base_url") or "",
                               record.get("model") or "", record.get("context_window") or 0, record.get("settings"))
         if record.get("engine") == "claude-code" and "effort" in chosen:

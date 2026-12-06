@@ -153,3 +153,16 @@ def test_claude_codes_compact_window_is_a_number_of_tokens_in_its_range(tmp_path
             store.set({"claude_compact_window": wrong})
     store.set({"claude_compact_window": None})
     assert store.environment() == {}
+
+
+def test_codex_task_uses_its_own_model_and_key(tmp_path, harness, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    runner = _runner(tmp_path)
+    runner.create({"repo": "me/proj", "prompt": "x", "slug": "t", "engine": "codex",
+                   "model": "example-model", "effort": "medium"})
+    record = runner._read("t")
+    assert runner._config(record).engine == "codex"
+    assert runner._model_env(record)["HARNESS_MODEL_ID"] == "example-model"
+    assert runner._model_env(record)["HARNESS_EFFORT"] == "medium"
+    assert runner._granted(record)["OPENAI_API_KEY"] == "test-key"
+    assert runner._argv(record)[runner._argv(record).index("--engine") + 1] == "codex"
