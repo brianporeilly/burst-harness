@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.81.0 (2026-12-07)
+
+### Features
+
+- **codex**: Support ChatGPT subscription auth
+  ([#105](https://github.com/brianporeilly/burst-harness/pull/105),
+  [`8a46cb3`](https://github.com/brianporeilly/burst-harness/commit/8a46cb32d9f973e8efffd3e50ad5a817d5d99211))
+
+
 ## v0.80.0 (2026-12-06)
 
 ### Features
