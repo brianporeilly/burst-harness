@@ -1,6 +1,6 @@
 import pytest
 
-from harness import containers
+from harness import codex_auth, containers
 from harness.config import HarnessConfig
 
 
@@ -150,3 +150,14 @@ def test_the_gateway_passes_connections_in_on_either_runtime(monkeypatch, binary
     assert ("--cap-add=NET_ADMIN" in gateway) == (binary == "podman")  # the redirect: podman only
     assert ("network", "connect", "--ip", "10.89.3.254", "b-net", "b-egress") in calls
     assert flags[flags.index("--ip") + 1] == "10.89.3.2" and containers.gateway_address(flags) == "10.89.3.254"
+
+
+def test_allowlist_for_codex_chatgpt_login_includes_its_backend_and_refresh(tmp_path, monkeypatch):
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cfg = HarnessConfig(engine="codex", codex_auth="chatgpt", state_dir=str(tmp_path / "state"))
+    codex_auth.save(cfg, {"auth_mode": "chatgpt", "tokens": {
+        "id_token": "", "access_token": "access", "refresh_token": "refresh"}})
+    hosts = containers.allowlist(cfg)
+    assert {"chatgpt.com", "auth.openai.com"} <= set(hosts)
+    assert not {"api.openai.com"} & set(hosts)

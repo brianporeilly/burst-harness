@@ -64,11 +64,14 @@ def test_llamacpp_without_a_model_uses_what_the_server_serves(monkeypatch):
 
 
 def test_served_model_asks_the_server_and_reaches_the_host_as_loopback():
-    import http.server, threading
+    import http.server
+    import threading
     class Models(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = json.dumps({"data": [{"id": "qwen3"}]}).encode() if self.path == "/v1/models" else b"{}"
-            self.send_response(200 if self.path == "/v1/models" else 404); self.end_headers(); self.wfile.write(body)
+            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.end_headers()
+            self.wfile.write(body)
         def log_message(self, *args): pass
     server = http.server.HTTPServer(("127.0.0.1", 0), Models)
     threading.Thread(target=server.serve_forever, daemon=True).start()

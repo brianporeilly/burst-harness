@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -6,6 +7,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from harness.config import HarnessConfig
+from harness import codex_auth
 from harness.gateway_control import GatewayError
 from orchestrator.app import create_app  # noqa: E402
 from orchestrator.backend import SessionSpec, SpecError  # noqa: E402
@@ -61,6 +63,43 @@ def client():
 def test_page_and_info(client):
     assert "Burst Orchestrator" in client.get("/").text
     assert client.get("/api/info").json()["backend"] == "fake"
+
+
+def test_codex_subscription_login_flow(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_auth, "request_device_code", lambda **kwargs: {
+        "device_auth_id": "device-1", "user_code": "ABCD-EFGH", "interval": 1,
+        "verification_url": "https://auth.openai.com/codex/device", "expires_in": 900,
+    })
+    monkeypatch.setattr(codex_auth, "complete_device_code", lambda device, **kwargs: {
+        "auth_mode": "chatgpt",
+        "tokens": {"id_token": "", "access_token": "access", "refresh_token": "refresh",
+                   "account_id": "account-1"},
+        "last_refresh": "2026-01-01T00:00:00Z",
+    })
+    backend = FakeBackend()
+    backend.base = HarnessConfig(state_dir=str(tmp_path / "state"))
+    signed = TestClient(create_app(backend), base_url="http://127.0.0.1:8700")
+
+    started = signed.post("/api/settings/codex/login", headers=CHANGE)
+    assert started.status_code == 202
+    assert started.json()["user_code"] == "ABCD-EFGH"
+    ident = started.json()["id"]
+    for _ in range(500):
+        found = signed.get(f"/api/settings/codex/login/{ident}").json()
+        if found["state"] != "pending":
+            break
+        time.sleep(0.01)
+    assert found["state"] == "complete", found
+    assert "access_token" not in json.dumps(found) and "refresh_token" not in json.dumps(found)
+
+    status = signed.get("/api/settings/codex").json()
+    assert status["logged_in"] and status["account_id"] == "account-1"
+    assert "tokens" not in status and "access_token" not in json.dumps(status)
+    assert codex_auth.load(backend.base)["tokens"]["refresh_token"] == "refresh"
+
+    removed = signed.delete("/api/settings/codex", headers=CHANGE)
+    assert removed.status_code == 200
+    assert not codex_auth.has_login(backend.base)
 
 
 def test_create_checks_the_spec_and_starts_it(client):
@@ -539,3 +578,30 @@ def test_a_cluster_backend_needs_a_cluster_target(tmp_path):
 
     with pytest.raises(ValueError, match="agent-sandbox"):
         ClusterBackend(HarnessConfig(state_dir=str(tmp_path)))
+
+
+def test_codex_settings_do_not_expose_exception_text(tmp_path, monkeypatch):
+    backend = FakeBackend()
+    backend.base = HarnessConfig(state_dir=str(tmp_path / "state"))
+    signed = TestClient(create_app(backend), base_url="http://127.0.0.1:8700")
+    path = codex_auth.auth_path(backend.base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+
+    status = signed.get("/api/settings/codex").json()
+    assert status["error"] == codex_auth.STATUS_ERROR
+    assert str(path) not in status["error"]
+
+    def refuse(**kwargs):
+        raise codex_auth.CodexAuthError(f"{path}: secret detail")
+
+    monkeypatch.setattr(codex_auth, "request_device_code", refuse)
+    started = signed.post("/api/settings/codex/login", headers=CHANGE)
+    assert started.status_code == 202
+    found = started.json()
+    assert found["state"] == "error"
+    assert found["error"] == codex_auth.CodexAuthError.public
+    assert "secret detail" not in json.dumps(found)
+
+    polled = signed.get(f"/api/settings/codex/login/{found['id']}").json()
+    assert polled["error"] == codex_auth.CodexAuthError.public

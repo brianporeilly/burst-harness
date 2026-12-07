@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from harness import cluster_session, containers, credentials, egress, forge, git, mcp, models, session
+from harness import cluster_session, codex_auth, containers, credentials, egress, forge, git, mcp, models, session
 from harness.config import HarnessConfig
 from harness.gateway_control import Gateway, GatewayError
 
@@ -329,6 +329,7 @@ class PodmanBackend:
     def info(self) -> dict[str, Any]:
         """What the form needs to know: which credentials this process can hand on, and the defaults."""
         cfg = self.base
+        codex_status = codex_auth.status(cfg)
         return {
             "backend": self.name,
             "credentials": {
@@ -336,6 +337,8 @@ class PodmanBackend:
                 # The forges besides GitHub, and whether each one's token is set (never the token).
                 "forges": {f.name: bool(f.token()) for f in forge.forges(cfg) if f.kind != "github"},
                 "openai_api_key": bool(credentials.get("OPENAI_API_KEY")),
+                "codex_auth": codex_auth.configured_mode(cfg),
+                "codex_subscription": codex_status["logged_in"],
                 "anthropic_api_key": bool(credentials.get("ANTHROPIC_API_KEY")),
                 "claude_oauth_token": bool(credentials.get("CLAUDE_CODE_OAUTH_TOKEN")),
             },

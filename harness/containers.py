@@ -45,11 +45,11 @@ from .agent_sandbox import (
     REQUIRED_COMMANDS,
     label_value,
 )
+from .config import HarnessConfig
+from .exec_target import DockerTarget, force_remove
 
 # On the containers of a `harness session`: the session's name.
 LABEL_SESSION = "burst-harness/session"
-from .config import HarnessConfig
-from .exec_target import DockerTarget, force_remove
 
 
 class ContainerError(RuntimeError):
@@ -134,7 +134,7 @@ def approved(cfg: HarnessConfig) -> list[str]:
 def allowlist(cfg: HarnessConfig, extra: tuple[str, ...] = ()) -> list[str]:
     """egress_allow, what has been approved for good, and the hosts this run needs to reach no matter what."""
     hosts = list(dict.fromkeys((*cfg.egress_allow, *cfg.egress_extra, *approved(cfg), *extra, *mcp.hosts(cfg))))
-    for url in (cfg.repo_url, _model_api(cfg)):
+    for url in (cfg.repo_url, _model_api(cfg), *(_subscription_hosts(cfg))):
         parts = urlsplit(url)
         if parts.scheme == "https" and parts.hostname and parts.hostname not in hosts:
             hosts.append(parts.hostname)
@@ -151,11 +151,20 @@ def _model_api(cfg: HarnessConfig) -> str:
     from . import models  # models reads credentials, as this module does
 
     if cfg.engine == "codex":
-        from .codex import API_URL
+        from .codex_auth import API_URL, CHATGPT_URL, is_subscription
 
-        return API_URL
+        return CHATGPT_URL if is_subscription(cfg) else API_URL
     endpoint = models.target_endpoint(cfg) if cfg.engine == "claude-code" else None
     return endpoint.base_url if endpoint is not None else os.environ.get("ANTHROPIC_BASE_URL", "")
+
+
+def _subscription_hosts(cfg: HarnessConfig) -> tuple[str, ...]:
+    """A ChatGPT-login Codex run refreshes its token here as well as calling its model backend."""
+    if cfg.engine != "codex":
+        return ()
+    from .codex_auth import AUTH_URL, is_subscription
+
+    return (AUTH_URL,) if is_subscription(cfg) else ()
 
 
 def check_reachable(cfg: HarnessConfig) -> None:
