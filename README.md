@@ -84,6 +84,12 @@ For jobs, set `engine = "codex"` above `[job]` in `job.toml`. You can also
 use `harness --engine codex ask SLUG --task "…"`. Both use the same API key
 as headless tasks and keep Burst's report-mode network rules.
 
+A ChatGPT Plus or Pro subscription is not API billing. Today, tasks, jobs and
+`ask` need an API key; a browser session can use the subscription's own
+sign-in instead (below). Reusing that sign-in for unattended runs is not just
+a matter of copying a token: Codex rotates its refresh token, so the run must
+keep the refreshed login for the next one.
+
 **Run metrics.** `HARNESS_RESULT` (and a job's `HARNESS_JOB`) carries the
 burst's numbers in `metrics`, for whatever launched it to read rather than
 scrape from the log:
