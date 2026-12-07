@@ -214,3 +214,49 @@ def test_two_orchestrator_login_clicks_share_one_device_code(tmp_path, monkeypat
             break
         time.sleep(0.01)
     assert flows.get(first["id"])["state"] == "complete"
+
+
+def test_settings_errors_do_not_carry_exception_text(tmp_path):
+    cfg = config(tmp_path, "chatgpt")
+    codex_auth.auth_path(cfg).parent.mkdir(parents=True, exist_ok=True)
+    codex_auth.auth_path(cfg).write_text("{not json")
+
+    shown = codex_auth.status(cfg)
+
+    assert shown["logged_in"] is False
+    assert shown["error"] == codex_auth.STATUS_ERROR
+    assert str(codex_auth.auth_path(cfg)) not in shown["error"]
+
+
+def test_login_flow_errors_are_fixed_messages(tmp_path, monkeypatch):
+    def refuse(**kwargs):
+        raise codex_auth.CodexAuthError(f"{tmp_path}/private: boom")
+
+    monkeypatch.setattr(codex_auth, "request_device_code", refuse)
+    found = codex_auth.LoginFlow(config(tmp_path, "chatgpt")).start()
+
+    assert found["state"] == "error"
+    assert found["error"] == codex_auth.CodexAuthError.public
+    assert str(tmp_path) not in found["error"]
+
+
+def test_an_expired_device_code_has_its_own_fixed_message(tmp_path, monkeypatch):
+    def expire(*args, **kwargs):
+        raise codex_auth.CodexSignInExpired("the device code expired. Start the sign-in again.")
+
+    monkeypatch.setattr(codex_auth, "complete_device_code", expire)
+    flow = codex_auth.LoginFlow(config(tmp_path, "chatgpt"))
+    flow.device = {"device_auth_id": "device-1", "user_code": "ABCD-EFGH",
+                   "verification_url": "https://auth.openai.com/codex/device"}
+    flow._finish()
+    found = flow.public()
+
+    assert found["state"] == "error"
+    assert found["error"] == codex_auth.CodexSignInExpired.public
+
+
+def test_expiry_is_a_distinct_device_code_error(monkeypatch):
+    monkeypatch.setattr(codex_auth, "_post", lambda *args, **kwargs: (403, b""))
+    with pytest.raises(codex_auth.CodexSignInExpired):
+        codex_auth.complete_device_code({"device_auth_id": "device-1", "user_code": "ABCD-EFGH",
+                                         "expires_in": 0.001})

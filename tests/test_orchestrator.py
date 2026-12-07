@@ -578,3 +578,30 @@ def test_a_cluster_backend_needs_a_cluster_target(tmp_path):
 
     with pytest.raises(ValueError, match="agent-sandbox"):
         ClusterBackend(HarnessConfig(state_dir=str(tmp_path)))
+
+
+def test_codex_settings_do_not_expose_exception_text(tmp_path, monkeypatch):
+    backend = FakeBackend()
+    backend.base = HarnessConfig(state_dir=str(tmp_path / "state"))
+    signed = TestClient(create_app(backend), base_url="http://127.0.0.1:8700")
+    path = codex_auth.auth_path(backend.base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+
+    status = signed.get("/api/settings/codex").json()
+    assert status["error"] == codex_auth.STATUS_ERROR
+    assert str(path) not in status["error"]
+
+    def refuse(**kwargs):
+        raise codex_auth.CodexAuthError(f"{path}: secret detail")
+
+    monkeypatch.setattr(codex_auth, "request_device_code", refuse)
+    started = signed.post("/api/settings/codex/login", headers=CHANGE)
+    assert started.status_code == 202
+    found = started.json()
+    assert found["state"] == "error"
+    assert found["error"] == codex_auth.CodexAuthError.public
+    assert "secret detail" not in json.dumps(found)
+
+    polled = signed.get(f"/api/settings/codex/login/{found['id']}").json()
+    assert polled["error"] == codex_auth.CodexAuthError.public

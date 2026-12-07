@@ -159,5 +159,5 @@ def test_allowlist_for_codex_chatgpt_login_includes_its_backend_and_refresh(tmp_
     codex_auth.save(cfg, {"auth_mode": "chatgpt", "tokens": {
         "id_token": "", "access_token": "access", "refresh_token": "refresh"}})
     hosts = containers.allowlist(cfg)
-    assert "chatgpt.com" in hosts and "auth.openai.com" in hosts
-    assert "api.openai.com" not in hosts
+    assert {"chatgpt.com", "auth.openai.com"} <= set(hosts)
+    assert not {"api.openai.com"} & set(hosts)

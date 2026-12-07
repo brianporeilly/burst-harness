@@ -20,6 +20,8 @@ Review the 2 recent changes to add codex support, propose an easy way to authent
 - Fixed the headless retry gap: a fixup now resumes the same Codex thread (no `--ephemeral`), so it keeps the earlier turn's context.
 - Updated README for the two auth modes, serialization, shared-volume behavior, container shell restrictions, and the residual same-target-user boundary.
 - Verified: full serial suite 925 passed/8 skipped; CI-style `pytest -q -n 8` 925 passed/8 skipped; Ruff 0.15.0 and `git diff --check` pass. The sandbox CARGO_* overrides were unset for the env-sensitive test. Also verified the generated permission profile against Codex 0.174.0: the shell cannot read the protected auth directory.
+- Reviewed CodeQL feedback on PR #105: alerts #17/#18 (exception text returned by /api/settings/codex and /api/settings/codex/login/{id}) and #19/#20 (URL substring assertions in tests/test_containers.py).
+- Fixed CodeQL #17/#18: the two Codex Settings endpoints now return fixed public messages (STATUS_ERROR / CodexAuthError.public / CodexSignInExpired.public / LOGIN_SAVE_ERROR) instead of exception text; detailed failures are logged server-side. Fixed CodeQL #19/#20: the allowlist test uses exact set comparisons. Added 5 regression tests. Full serial suite 930 passed/8 skipped; pytest -q -n 8 930 passed/8 skipped; Ruff 0.15.0 and git diff --check pass.
 
 ## Decisions
 
@@ -29,6 +31,7 @@ Review the 2 recent changes to add codex support, propose an easy way to authent
 - In subscription mode omit CODEX_API_KEY and OPENAI_BASE_URL, allow chatgpt.com and auth.openai.com, and permit only the required backend/token POSTs in jobs. The orchestrator reports ChatGPT login separately from an API key and provides Codex model suggestions without one.
 - Headless fixups resume the same Codex thread, matching interactive chat; a temporary CODEX_HOME is still removed after the run, so no session is retained.
 - Rejected naive one-time auth.json copying and sharing independent copies concurrently.
+- Fixed public messages for Settings errors: Codex Settings responses never include exception text; they use fixed messages and log the detail server-side. Expired device codes have their own fixed message. Why: CodeQL #17/#18 flagged str(err) flowing into /api/settings/codex and /api/settings/codex/login/{id}. Catching without binding the exception keeps paths, OS errors and other local detail out of the browser while preserving the useful expiry guidance. Instead of: Keeping sanitized exception text was rejected: CodeQL treats exception objects as stack-trace sources, and dynamic paths/details are not needed by the UI.
 
 ## Open questions
 
@@ -36,4 +39,4 @@ Resolved: subscription runs may be serialized initially; support local/podman/do
 
 ## Next step
 
-After merge, sign in with `harness codex login` or orchestrator Settings, then run a Codex task on each target (cluster first) and confirm refreshed login reuse.
+Confirm PR #105's CodeQL check is clean, then merge and sign in per the task's post-merge step.

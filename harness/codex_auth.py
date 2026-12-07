@@ -20,6 +20,7 @@ import base64
 import contextlib
 import fcntl
 import json
+import logging
 import os
 import secrets
 import threading
@@ -33,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import HarnessConfig
+
+logger = logging.getLogger(__name__)
 
 API_URL = "https://api.openai.com"
 CHATGPT_URL = "https://chatgpt.com/backend-api/codex"
@@ -48,10 +51,22 @@ LOGIN_SECONDS = 15 * 60
 # Suggestions only: a Codex subscription uses Codex's own current default when
 # the model is left empty, and a run may always name another id.
 CODEX_MODELS = ("gpt-5.1-codex-max", "gpt-5.1-codex", "gpt-5.1", "gpt-5-codex", "gpt-5")
+# Settings is a browser: it gets these fixed messages, never an exception's
+# text. The detailed error stays in the orchestrator's log.
+STATUS_ERROR = "The saved Codex login is unusable. Sign in again."
+LOGIN_SAVE_ERROR = "The Codex login could not be saved. Check the orchestrator's log for details."
 
 
 class CodexAuthError(RuntimeError):
-    pass
+    """A Codex login failure. ``public`` is what a browser may be shown."""
+
+    public = "The Codex sign-in could not be completed. Check the orchestrator's log for details."
+
+
+class CodexSignInExpired(CodexAuthError):
+    """The device code expired before the person approved it."""
+
+    public = "The device code expired. Start the sign-in again."
 
 
 def home(cfg: HarnessConfig) -> Path:
@@ -267,8 +282,8 @@ def status(cfg: HarnessConfig) -> dict[str, Any]:
         return {"logged_in": False, "mode": "api-key" if configured_mode(cfg) == "api-key" else "none", "home": str(home(cfg))}
     try:
         data = load(cfg)
-    except CodexAuthError as err:
-        return {"logged_in": False, "mode": "none", "home": str(home(cfg)), "error": str(err)}
+    except CodexAuthError:
+        return {"logged_in": False, "mode": "none", "home": str(home(cfg)), "error": STATUS_ERROR}
     return {
         "logged_in": True,
         "mode": "chatgpt",
@@ -364,7 +379,7 @@ def complete_device_code(device: Mapping[str, Any], *, base_url: str = AUTH_URL,
             raise CodexAuthError(f"device sign-in failed (the sign-in service answered {code}).")
         expires_in = int(device.get("expires_in") or LOGIN_SECONDS)
         if time.monotonic() - started >= expires_in:
-            raise CodexAuthError("the device code expired. Start the sign-in again.")
+            raise CodexSignInExpired("the device code expired. Start the sign-in again.")
         sleep(max(0, min(float(device.get("interval") or 5),
                          expires_in - (time.monotonic() - started))))
     if not tokens.get("access_token") or not tokens.get("refresh_token"):
@@ -407,11 +422,16 @@ class LoginFlow:
         self.created = time.monotonic()
         self.lock = threading.Lock()
 
+    def _fail(self, message: str) -> None:
+        with self.lock:
+            self.state, self.error = "error", message
+
     def start(self) -> dict[str, Any]:
         try:
             self.device = request_device_code(base_url=self.base_url)
-        except CodexAuthError as err:
-            self.state, self.error = "error", str(err)
+        except CodexAuthError:
+            logger.warning("Codex device sign-in could not start", exc_info=True)
+            self._fail(CodexAuthError.public)
             return self.public()
         self.state = "pending"
         threading.Thread(target=self._finish, name=f"codex-login-{self.id[:6]}", daemon=True).start()
@@ -422,14 +442,17 @@ class LoginFlow:
             data = complete_device_code(self.device, base_url=self.base_url)
             with exclusive(self.cfg, "Saving the Codex login"):
                 save(self.cfg, data)
+        except CodexSignInExpired:
+            self._fail(CodexSignInExpired.public)
+        except CodexAuthError:
+            logger.warning("Codex sign-in failed", exc_info=True)
+            self._fail(CodexAuthError.public)
+        except Exception:  # noqa: BLE001 -- a background login reports rather than dying silently
+            logger.exception("could not save the Codex login")
+            self._fail(LOGIN_SAVE_ERROR)
+        else:
             with self.lock:
                 self.state = "complete"
-        except CodexAuthError as err:
-            with self.lock:
-                self.state, self.error = "error", str(err)
-        except Exception as err:  # noqa: BLE001 -- a background login reports rather than dying silently
-            with self.lock:
-                self.state, self.error = "error", f"could not save the Codex login: {err}"
 
     def public(self) -> dict[str, Any]:
         with self.lock:
