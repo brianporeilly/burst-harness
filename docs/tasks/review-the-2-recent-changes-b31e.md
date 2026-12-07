@@ -13,26 +13,27 @@ Review the 2 recent changes to add codex support, propose an easy way to authent
 
 ## Done
 
-- Reviewed #103 (v0.79.0: headless Codex tasks) and #104 (v0.80.0: jobs/ask, chat, browser sessions); #103's hard failure is harness/codex.py:61-62, and #104 adds device-code sign-in only for sessions (harness/session.py:94-95,392-398).
-- Verified Codex CLI 0.174.0 auth behaviour from its source: CODEX_API_KEY takes precedence over auth.json; ChatGPT auth uses https://chatgpt.com/backend-api/codex and refreshes at https://auth.openai.com/oauth/token; refresh returns a new refresh token and reuses of the old one fail; concurrent processes are safe only when sharing one CODEX_HOME (auth.lock).
-- Identified the required code changes for subscription auth: omit CODEX_API_KEY and OPENAI_BASE_URL in that mode, persist rotated auth.json, make the task/job egress allowlist and job write rules auth-mode aware, and update orchestrator status/model-listing which assume an API key.
-- Found an unrelated gap: headless fixup attempts start fresh `codex exec` sessions (harness/codex.py:208-221 with --ephemeral), so a retry loses the previous turn's context.
-- Tests were not run: this sandbox has no uv and no pytest/venv.
-- Reviewed both Codex commits and verified Codex 0.174.0's auth behaviour. Tasks, ask, jobs and chat require OPENAI_API_KEY today; only browser sessions use ChatGPT/device-code sign-in. The safe Plus-friendly proposal is a `harness codex login` (device auth) into a persistent auth home, then reuse it for runs with auth.json copied in and refreshed tokens copied back under an exclusive lock; naive one-time auth.json copying fails because refresh tokens rotate. Also documented the current API-key limitation in README and recorded the egress, orchestrator UI, and headless-retry findings. Tests could not run here (no uv/pytest).
+- Reviewed #103 (v0.79.0: headless Codex tasks) and #104 (v0.80.0: jobs/ask, chat, browser sessions); verified Codex CLI 0.174.0 auth behavior from source. Tasks, ask, jobs and chat previously required OPENAI_API_KEY; only browser sessions used ChatGPT sign-in.
+- Implemented `harness codex login|status|logout` and the orchestrator Settings device-code flow. The ChatGPT login lives in `state_dir/codex/auth.json` (0600), is copied into each run's temporary CODEX_HOME, and rotated tokens are written back under a whole-run exclusive lock. API-key behavior remains available and parallel.
+- Subscription runs omit CODEX_API_KEY/OPENAI_BASE_URL, use auth-mode-aware task/job egress and job write rules, and no longer require an API key for orchestrator status/model suggestions.
+- Protected the login from Codex's own shell: subscription runs use a generated `default_permissions` profile denying the temporary Codex home, with no `--sandbox` (which would select the legacy policy and bypass it). The profile keeps workspace write + network, so containers no longer get full access in this mode. Subscription runs require Codex CLI >= 0.174.0, the version whose profile/auth behavior was verified.
+- Fixed the headless retry gap: a fixup now resumes the same Codex thread (no `--ephemeral`), so it keeps the earlier turn's context.
+- Updated README for the two auth modes, serialization, shared-volume behavior, container shell restrictions, and the residual same-target-user boundary.
+- Verified: full serial suite 925 passed/8 skipped; CI-style `pytest -q -n 8` 925 passed/8 skipped; Ruff 0.15.0 and `git diff --check` pass. The sandbox CARGO_* overrides were unset for the env-sensitive test. Also verified the generated permission profile against Codex 0.174.0: the shell cannot read the protected auth directory.
 
 ## Decisions
 
-- Recommend a `harness codex login` command that runs `codex login --device-auth` against a dedicated persistent auth home (e.g. <state_dir>/codex), then reuse that login for tasks/jobs; do not ask the user to paste a browser token or copy auth.json by hand.
-- Phase 1 (simple and safe): for subscription auth, hold an exclusive per-auth-home lock for the whole run, copy auth.json into the run's temp CODEX_HOME, and copy it back before release so rotated tokens survive. Serialize subscription runs and say why; API-key runs stay parallel.
-- Phase 2 (if concurrency matters): share the persistent auth home itself (bind mount for local/podman, shared volume for cluster) and use per-run profile files for config, letting Codex's own auth.lock serialize refreshes.
-- In subscription mode omit CODEX_API_KEY and OPENAI_BASE_URL, otherwise Codex selects API-key auth and/or sends ChatGPT credentials to api.openai.com. Egress must allow chatgpt.com and auth.openai.com; job writes must allow POST /backend-api/codex/responses* and /oauth/token.
-- The orchestrator should report a "Codex subscription" status separately from openai_api_key, and Codex model suggestions must not require an API key.
-- Rejected naive one-time auth.json copying: it breaks after the first token refresh.
+- Implement `harness codex login` and the orchestrator Settings device-code flow by calling the same device endpoints and public client id as the Codex CLI. This avoids requiring the Codex CLI on the driver/orchestrator and never asks users to paste browser tokens or copy auth.json by hand.
+- Phase 1: serialize subscription runs per auth home for the whole run, copy auth.json into the run's temporary CODEX_HOME, and copy the refreshed file back under the same lock before release. This is required because refresh tokens rotate; API-key runs stay parallel.
+- Subscription runs use a generated Codex permissions profile to deny shell reads of the run's auth home, and omit `--sandbox` so Codex does not fall back to its legacy policy. The profile is workspace write + network on every target; containers no longer get full access in this mode. The version check is restricted to subscription mode to avoid changing API-key compatibility.
+- In subscription mode omit CODEX_API_KEY and OPENAI_BASE_URL, allow chatgpt.com and auth.openai.com, and permit only the required backend/token POSTs in jobs. The orchestrator reports ChatGPT login separately from an API key and provides Codex model suggestions without one.
+- Headless fixups resume the same Codex thread, matching interactive chat; a temporary CODEX_HOME is still removed after the run, so no session is retained.
+- Rejected naive one-time auth.json copying and sharing independent copies concurrently.
 
 ## Open questions
 
-1) Is serializing all ChatGPT-subscription Codex runs acceptable initially, or must task/job runs stay concurrent? 2) Which targets first: local/podman, SSH, cluster, or all? 3) CLI-only login (`harness codex login`), or also an orchestrator Settings device-code flow for cluster use?
+Resolved: subscription runs may be serialized initially; support local/podman/docker, SSH and cluster, with cluster the priority; provide `harness codex login` for direct targets and an orchestrator-driven device-code flow for cluster use.
 
 ## Next step
 
-Answer the three scope questions (concurrency, targets, CLI vs orchestrator login), then implement the auth-home/lock/write-back path with tests and docs.
+After merge, sign in with `harness codex login` or orchestrator Settings, then run a Codex task on each target (cluster first) and confirm refreshed login reuse.

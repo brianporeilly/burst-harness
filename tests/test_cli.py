@@ -3,7 +3,6 @@ import argparse
 import pytest
 
 from harness import cli
-from harness.tools import HarnessContext
 
 from .conftest import git as sh_git
 

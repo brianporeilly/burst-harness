@@ -235,6 +235,13 @@
     <div id="credentials" class="table-wrap"><p class="muted">Loading...</p></div>
     <p class="muted" id="slack-status"></p>
       <div class="subpanel">
+    <h3>Codex with ChatGPT</h3>
+    <p class="muted">For Codex tasks, jobs and <code>ask</code> on a ChatGPT Plus/Pro subscription (no API key).
+      The sign-in is kept by the orchestrator, not in the agent's environment; runs using it are serialized
+      because Codex rotates its refresh token.</p>
+    <div id="codex-subscription"><p class="muted">Loading...</p></div>
+    </div>
+      <div class="subpanel">
     <h3>Set a credential</h3>
     <form id="credential-form" autocomplete="off">
       <label>Name <input type="text" name="name" required maxlength="64" list="credential-names"
@@ -568,7 +575,7 @@ async function suggestModels(input, provider, baseUrl, engine = "") {
   list.replaceChildren(...found.models.map((name) => el("option", { value: name })));
   input.title = !found.models.length ? `No suggestions: ${found.why}. Type the model's id.`
     : found.why ? `${found.why}. Or type any id.`
-    : `${found.models.length} models from ${engine === "claude-code" ? "Claude Code" : providerName[provider] || provider}; or type any id`;
+    : `${found.models.length} models from ${engine === "claude-code" ? "Claude Code" : engine === "codex" ? "Codex" : providerName[provider] || provider}; or type any id`;
 }
 // A provider as a form gives it ("" is the default), and its base URL: what to ask for suggestions.
 const providerAsked = (chosen, url) => !defaults ? [chosen, url]
@@ -584,9 +591,12 @@ async function loadInfo() {
   shown.textContent = [v.version && "v" + v.version, rev].filter(Boolean).join(" · ");
   shown.title = [v.version && "burst-harness " + v.version, v.revision && "commit " + v.revision + (v.dirty ? ", with changes not committed" : "")].filter(Boolean).join(", ");
   const creds = document.getElementById("creds");
-  const label = { git: "git token", anthropic_api_key: "Anthropic key", claude_oauth_token: "Claude token" };
+  const label = { git: "git token", openai_api_key: "OpenAI API key", anthropic_api_key: "Anthropic key",
+                  claude_oauth_token: "Claude token", codex_subscription: "ChatGPT subscription" };
   // The forges besides GitHub come as {name: token set?}: a chip each, after the others.
   const { forges = {}, ...held } = info.credentials;
+  // codex_auth is a mode, not a credential: Settings shows it and its sign-in.
+  delete held.codex_auth;
   const chips = [...Object.entries(held).map(([key, present]) => [label[key] || key, present]),
                  ...Object.entries(forges).map(([name, present]) => [`${name} token`, present])];
   creds.replaceChildren(...chips.map(([name, present]) =>
@@ -1413,6 +1423,21 @@ document.getElementById("task-cancel").onclick = () => {
   document.getElementById("task-create").classList.add("hidden");
   document.getElementById("task-detail").classList.remove("hidden");
 };
+function codexAuthNote(held) {
+  const chosen = held.codex_auth || "auto";
+  if (chosen === "chatgpt") {
+    return held.codex_subscription ? "ChatGPT subscription ✓" + (held.openai_api_key ? " (API key also set)" : "")
+      : "ChatGPT sign-in required; use Settings → Codex with ChatGPT.";
+  }
+  if (chosen === "api-key") {
+    return held.openai_api_key ? "API key configured" + (held.codex_subscription ? " (ChatGPT login also saved)" : "")
+      : "API-key auth is selected; add a key in Settings.";
+  }
+  return held.openai_api_key ? "API key configured" +
+      (held.codex_subscription ? " (a ChatGPT login is also saved; auto uses the key)" : "")
+    : held.codex_subscription ? "ChatGPT subscription ✓"
+    : "Sign in with ChatGPT in Settings, or add an API key.";
+}
 // What an empty field means, for the provider chosen. Claude Code is Anthropic's whatever is chosen, unless the
 // default provider is a plugin that gives it an endpoint of its own.
 function taskModelFields() {
@@ -1434,7 +1459,7 @@ function taskModelFields() {
   const held = credentialsHeld;
   const key = held.anthropic_api_key || (claude && held.claude_oauth_token);
   document.getElementById("task-model-note").textContent = codex
-    ? (held.openai_api_key ? "API key configured" : "Add an API key in Settings.")
+    ? codexAuthNote(held)
     : endpoint
     ? `Claude Code uses provider ${defaults.provider}'s own endpoint and token.`
     : claude
@@ -1456,7 +1481,7 @@ function taskModelFields() {
   taskProvider = provider;
   taskSettingsFields(claude || codex);
   suggestModels(taskForm.model, ...(codex ? ["openai", ""] : claude && !endpoint ? ["anthropic", ""] : providerAsked(taskForm.provider.value, taskForm.base_url.value.trim())),
-                claude ? "claude-code" : "");
+                claude ? "claude-code" : codex ? "codex" : "");
   // The reviewer: Claude Code (a review without a profile runs on it), or a profile's name typed.
   suggestModels(taskForm.auto_review_model, "anthropic", "", "claude-code");
 }
@@ -1656,9 +1681,55 @@ document.getElementById("credential-form").onsubmit = async (event) => {
   } catch (err) { error.textContent = err.message; }
 };
 
-// --- MCP servers: the session and task forms' pickers, and Settings ---
+let codexLoginTimer = null;
 
-// The saved servers as checkboxes, the defaults ticked. Without Settings, the box says the defaults are used.
+async function refreshCodex() {
+  const box = document.getElementById("codex-subscription");
+  let found;
+  try { found = await api("/api/settings/codex"); } catch (err) {
+    box.replaceChildren(el("p", { class: "error" }, err.message)); return;
+  }
+  const who = [found.email, found.plan].filter(Boolean).join(" · ");
+  const note = el("div", { id: "codex-login-note" });
+  if (found.logged_in) {
+    const signOut = el("button", { class: "small danger", onclick: async () => {
+      if (!confirm("Remove the Codex ChatGPT login? Tasks and jobs will need an API key until you sign in again.")) return;
+      try { await api("/api/settings/codex", { method: "DELETE" }); } catch (err) { alert(err.message); return; }
+      refreshCodex(); loadInfo().catch(() => {});
+    } }, "Sign out");
+    box.replaceChildren(el("p", {}, `Signed in to ChatGPT${who ? ` (${who})` : ""}.`),
+      el("div", { class: "row" }, signOut), note);
+  } else {
+    const signIn = el("button", { class: "primary", onclick: () => startCodexLogin(signIn, note) }, "Sign in with ChatGPT");
+    box.replaceChildren(el("p", { class: "muted" }, found.error || "No ChatGPT login saved."),
+      el("div", { class: "row" }, signIn), note);
+  }
+}
+
+async function startCodexLogin(button, note) {
+  clearTimeout(codexLoginTimer);
+  button.disabled = true;
+  let found;
+  try { found = await api("/api/settings/codex/login", { method: "POST" }); } catch (err) {
+    note.textContent = err.message; button.disabled = false; return;
+  }
+  if (found.state === "error") { note.textContent = found.error; button.disabled = false; return; }
+  note.replaceChildren(
+    el("p", {}, "1. Open ", el("a", { href: found.verification_url, target: "_blank", rel: "noopener" },
+      found.verification_url), " and sign in."),
+    el("p", {}, "2. Enter this one-time code: ", el("code", {}, found.user_code)),
+    el("p", { class: "muted" }, "Waiting for the sign-in (the code expires in 15 minutes)..."));
+  const poll = async () => {
+    try { found = await api(`/api/settings/codex/login/${encodeURIComponent(found.id)}`); }
+    catch (err) { note.textContent = err.message; button.disabled = false; return; }
+    if (found.state === "complete") { await refreshCodex(); loadInfo().catch(() => {}); return; }
+    if (found.state === "error") { note.textContent = found.error; button.disabled = false; return; }
+    codexLoginTimer = setTimeout(poll, 2000);
+  };
+  codexLoginTimer = setTimeout(poll, 1500);
+}
+
+// --- MCP servers: the session and task forms' pickers, and Settings ---
 async function mcpPicker(box) {
   const boxes = box.querySelector("[data-mcp-boxes]"), note = box.querySelector("[data-mcp-note]");
   let found;
@@ -2148,7 +2219,7 @@ for (const button of document.querySelectorAll(".settings-nav button")) {
 showSettingsSection(settingsSection);
 
 const views = { tasks: refreshTasks, sessions: () => refresh(), jobs: refreshJobs,
-  settings: () => { refreshCredentials(); refreshMcp(); refreshRunners(); refreshHooks(); refreshSources(); refreshProfiles(); refreshTaskSettings(); refreshTokens(); } };
+  settings: () => { refreshCredentials(); refreshCodex(); refreshMcp(); refreshRunners(); refreshHooks(); refreshSources(); refreshProfiles(); refreshTaskSettings(); refreshTokens(); } };
 
 function showTab(name) {
   tab = name;

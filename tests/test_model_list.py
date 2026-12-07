@@ -147,3 +147,13 @@ def test_the_page_asks_for_claude_codes(fake):
     app = TestClient(create_app(FakeBackend()), base_url="http://127.0.0.1")
     said = app.post("/api/models", json={"provider": "anthropic", "engine": "claude-code"}, headers=CHANGE).json()
     assert said["models"][:3] == ["opus", "sonnet", "haiku"]
+
+
+def test_codex_subscription_suggestions_do_not_need_api_billing(fake, tmp_path):
+    listed = model_list.models("openai", engine="codex", subscription=True)
+    assert listed == {"models": list(model_list.codex_auth.CODEX_MODELS), "why": ""}
+    backend = FakeBackend()
+    backend.base = HarnessConfig(state_dir=str(tmp_path / "state"), codex_auth="chatgpt")
+    app = TestClient(create_app(backend), base_url="http://127.0.0.1")
+    said = app.post("/api/models", json={"provider": "openai", "engine": "codex"}, headers=CHANGE).json()
+    assert said["models"] == list(model_list.codex_auth.CODEX_MODELS)

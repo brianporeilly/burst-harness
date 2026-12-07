@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from harness import credentials
+from harness import codex_auth, credentials
 
 ANTHROPIC = "https://api.anthropic.com"
 GEMINI = "https://generativelanguage.googleapis.com"
@@ -118,7 +118,7 @@ def _ollama(base_url: str) -> list[str]:
 LISTS = {"anthropic": _anthropic, "gemini": _gemini, "openai": _openai, "llamacpp": _llamacpp, "ollama": _ollama}
 
 
-def models(provider: str, base_url: str = "", engine: str = "") -> dict[str, Any]:
+def models(provider: str, base_url: str = "", engine: str = "", subscription: bool = False) -> dict[str, Any]:
     """{"models": [ids, sorted], "why": "" or why there are none}, kept for CACHE_SECONDS (a failure too, briefly).
     For Claude Code, Anthropic's list with Claude Code's aliases first, or the aliases alone (`why` saying why)."""
     if engine == "claude-code":
@@ -126,6 +126,11 @@ def models(provider: str, base_url: str = "", engine: str = "") -> dict[str, Any
         listed = [name for name in found["models"] if name not in CLAUDE_CODE_ALIASES]
         return {"models": [*CLAUDE_CODE_ALIASES, *listed],
                 "why": f"Claude Code's aliases only: {found['why']}" if found["why"] else ""}
+    if engine == "codex" and (subscription or not credentials.get("OPENAI_API_KEY")):
+        # A ChatGPT subscription is not API billing: /v1/models cannot be
+        # asked without a key. These are suggestions; empty means Codex's own
+        # current default.
+        return {"models": list(codex_auth.CODEX_MODELS), "why": ""}
     lister = LISTS.get(provider)
     if lister is None:
         return {"models": [], "why": f"no list of models for provider {provider or 'default'}: type its id"}

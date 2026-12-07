@@ -166,6 +166,10 @@ class HarnessConfig:
     # claude-code: Claude Code running inside the target, headless or in tmux.
     # codex: Codex CLI running inside the target.
     engine: str = "strands"
+    # engine=codex's credentials: "auto" (an API key, else a ChatGPT login),
+    # "api-key" (OPENAI_API_KEY), or "chatgpt" (the login in state_dir/codex).
+    # ChatGPT runs are serialized because Codex rotates their refresh token.
+    codex_auth: str = "auto"
     # When a burst's lead is on llama.cpp and its server can't be reached as the burst starts (cli._fall_back):
     # "claude-code" runs the burst on Claude Code instead (its credentials, a subscription's token or a key, as for
     # any Claude Code run), with fallback_model ("" for Claude Code's own default); any other value names a

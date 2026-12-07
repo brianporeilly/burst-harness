@@ -105,7 +105,7 @@ from urllib.parse import urlencode, urlsplit
 
 from strands.types.tools import ToolContext
 
-from . import agent_sandbox, budget, loops, containers, credentials, cron, mcp, memory, metrics, models, plans, resources
+from . import agent_sandbox, budget, loops, containers, codex_auth, credentials, cron, mcp, memory, metrics, models, plans, resources
 from .claude_code import REMOTE_DIR as REMOTE_ENV_DIR
 from .claude_code import ClaudeCodeEngine
 from .codex import API_URL as CODEX_API_URL
@@ -436,7 +436,14 @@ def write_rules(spec: JobSpec, cfg: HarnessConfig) -> tuple[dict[str, str], ...]
     elif cfg.engine == "claude-code":
         model = ANTHROPIC_WRITES
     elif cfg.engine == "codex":
-        model = ({"host": urlsplit(CODEX_API_URL).netloc, "method": "POST", "path": "/v1/responses"},)
+        if codex_auth.mode(cfg, credentials.get("OPENAI_API_KEY")) == "chatgpt":
+            model = ({"host": urlsplit(codex_auth.CHATGPT_URL).netloc, "method": "POST",
+                      "path": "/backend-api/codex/responses*"},
+                     {"host": urlsplit(codex_auth.CHATGPT_URL).netloc, "method": "POST",
+                      "path": "/backend-api/codex/analytics-events/events"},
+                     {"host": urlsplit(codex_auth.AUTH_URL).netloc, "method": "POST", "path": "/oauth/token"})
+        else:
+            model = ({"host": urlsplit(CODEX_API_URL).netloc, "method": "POST", "path": "/v1/responses"},)
     elif cfg.engine == "opencode":
         config = session.opencode_config(cfg)
         if config and "provider" in config:

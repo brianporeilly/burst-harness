@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import ask, cli, job, transcript
+from harness import ask, cli, codex_auth, job, transcript
 from harness.exec_target import LocalTarget
 from harness.task_outcome import OUTCOME_PATH
 
@@ -38,12 +38,40 @@ if mode == "slow":
 outcome = {"state": "pause", "summary": "did the work", "next_step": "check it"}
 if mode == "fixup" and "could not be applied" not in prompt:
     outcome = {"state": "wrong"}
+elif mode == "fixup":
+    assert "resume" in sys.argv and "--last" in sys.argv and "--ephemeral" not in sys.argv
 pathlib.Path(".harness/outcome.json").write_text(json.dumps(outcome))
 if mode == "failed":
     print(json.dumps({"type": "turn.failed", "error": {"message": "fake failure"}}), flush=True)
     sys.exit(1)
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 3,
                                                     "output_tokens": 5}}), flush=True)
+"""
+
+
+SUBSCRIPTION_FAKE = r"""#!PYTHON
+import json, os, pathlib, sys
+
+if "--version" in sys.argv:
+    print("codex-cli 0.174.0")
+    sys.exit(0)
+assert "CODEX_API_KEY" not in os.environ
+assert "OPENAI_BASE_URL" not in os.environ
+home = pathlib.Path(os.environ["CODEX_HOME"])
+auth = json.loads((home / "auth.json").read_text())
+assert auth["tokens"]["refresh_token"] == "refresh-one"
+config = (home / "config.toml").read_text()
+assert 'default_permissions = "burst"' in config
+assert f'"{home}" = "deny"' in config
+assert "[permissions.burst.network]\nenabled = true" in config
+assert not (home / "env").exists(), "the private env file is sourced, then removed, before Codex starts"
+auth["tokens"]["access_token"] = "access-two"
+auth["tokens"]["refresh_token"] = "refresh-two"
+(home / "auth.json").write_text(json.dumps(auth))
+pathlib.Path(".harness").mkdir(exist_ok=True)
+pathlib.Path(".harness/outcome.json").write_text(json.dumps({
+    "state": "pause", "summary": "subscription work", "next_step": "check it"}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 2, "output_tokens": 1}}), flush=True)
 """
 
 
@@ -80,6 +108,31 @@ def test_codex_burst(origin, tmp_path, monkeypatch, codex_cli, mode, turns):
             assert "time is up" in ctx.said["budget"]
 
 
+def test_codex_chatgpt_subscription_has_no_api_key_and_keeps_rotated_auth(origin, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    cfg = cli.HarnessConfig(state_dir=str(state), codex_auth="chatgpt")
+    codex_auth.save(cfg, {
+        "auth_mode": "chatgpt",
+        "tokens": {"id_token": "", "access_token": "access-one", "refresh_token": "refresh-one"},
+        "last_refresh": "2026-01-01T00:00:00Z",
+    })
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
+    monkeypatch.setenv("HARNESS_CODEX_AUTH", "chatgpt")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    script = tmp_path / "codex"
+    script.write_text(SUBSCRIPTION_FAKE.replace("PYTHON", sys.executable))
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    ctx = cli._open(_args(repo=str(tmp_path / "work"), repo_url=str(origin), engine="codex"))
+    cli.git.start_branch(ctx.target, ctx.branch, base="main", remote="origin")
+    assert cli._drive(ctx, "use the subscription", resume=False) == "  1 Codex turn(s)"
+    assert ctx.terminal == "paused"
+    assert codex_auth.load(cfg)["tokens"]["refresh_token"] == "refresh-two"
+    found = transcript.of(ctx).data(ctx, ctx.terminal, {})
+    assert "access-one" not in json.dumps(found) and "refresh-two" not in json.dumps(found)
+
+
 @pytest.mark.parametrize("asking", [False, True])
 def test_codex_report(tmp_path, codex_cli, capsys, asking):
     overrides = {"engine": "codex", "state_dir": str(tmp_path / "state"), "target": "podman"}
@@ -101,6 +154,22 @@ def test_codex_report(tmp_path, codex_cli, capsys, asking):
     payload = json.loads(out.split("HARNESS_JOB ", 1)[1].splitlines()[0])
     assert payload["state"] == "reported" and payload["metrics"]["codex_turns"] == 1
     assert "From the fake CLI" in out
+
+
+def test_codex_subscription_job_writes_cover_chatgpt_and_token_refresh(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cfg = cli.HarnessConfig(engine="codex", codex_auth="chatgpt", state_dir=str(tmp_path / "state"))
+    codex_auth.save(cfg, {"auth_mode": "chatgpt", "tokens": {
+        "id_token": "", "access_token": "access", "refresh_token": "refresh"}})
+    spec = job.JobSpec(name="digest", path=tmp_path, prompt="report", settings={})
+
+    writes = job.write_rules(spec, cfg)
+    assert writes[0] == job.RUN_WRITES[0]
+    assert {(write["host"], write["path"]) for write in writes[1:]} == {
+        ("chatgpt.com", "/backend-api/codex/responses*"),
+        ("chatgpt.com", "/backend-api/codex/analytics-events/events"),
+        ("auth.openai.com", "/oauth/token"),
+    }
 
 
 def test_codex_task_chat_applies_the_outcome(origin, tmp_path, codex_cli, monkeypatch):

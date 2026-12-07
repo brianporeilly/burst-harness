@@ -21,6 +21,7 @@ from . import (
     cache_prune,
     ask,
     cluster_session,
+    codex_auth,
     containers,
     egress,
     git,
@@ -218,6 +219,7 @@ def _overrides(args: argparse.Namespace) -> dict[str, Any]:
         "egress_extra": tuple(h.strip() for h in args.egress_add.split(",") if h.strip())
         if getattr(args, "egress_add", None) else None,
         "engine": args.engine,
+        "codex_auth": getattr(args, "codex_auth", None),
         "agent": args.agent,
         "delegate_to": tuple(n.strip() for n in args.delegate_to.split(",") if n.strip()) if args.delegate_to is not None else None,
         "router": "" if named else args.router,
@@ -980,8 +982,8 @@ def cmd_list(args: argparse.Namespace) -> int:
             f"until {claim['spec'].get('lifecycle', {}).get('shutdownTime', '?')}  "
             f"{meta.get('annotations', {}).get(agent_sandbox.ANNOTATION_REPO, '')}",
         ))
-    for job in agent_sandbox.list_jobs(cfg):
-        meta, status = job["metadata"], job.get("status", {})
+    for job_row in agent_sandbox.list_jobs(cfg):
+        meta, status = job_row["metadata"], job_row.get("status", {})
         phase = "running" if status.get("active") else "succeeded" if status.get("succeeded") else \
             "failed" if status.get("failed") else "pending"
         rows.append((
@@ -1163,6 +1165,29 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return ask.run(args.slug, args.task, args.message, _overrides(args))
 
 
+def cmd_codex(args: argparse.Namespace) -> int:
+    """Sign this harness in to a ChatGPT subscription for Codex tasks and jobs."""
+    cfg = HarnessConfig.load(None, _overrides(args))
+    try:
+        if args.action == "login":
+            found = codex_auth.login(cfg)
+            who = " ".join(value for value in (found.get("email"), found.get("plan")) if value)
+            print(f"Codex is signed in{f' as {who}' if who else ''}. Tasks and jobs can use this login.")
+        elif args.action == "status":
+            found = codex_auth.status(cfg)
+            if found["logged_in"]:
+                who = " ".join(value for value in (found.get("email"), found.get("plan")) if value)
+                print(f"Signed in to ChatGPT{f' as {who}' if who else ''}; login in {found['home']}.")
+            else:
+                print(f"No ChatGPT login for Codex in {found['home']}. Run `harness codex login`.")
+                return 1
+        elif args.action == "logout":
+            print("Removed the Codex login." if codex_auth.remove(cfg) else "No Codex login was saved.")
+    except (codex_auth.CodexAuthError, OSError) as err:
+        raise SystemExit(str(err)) from err
+    return 0
+
+
 def cmd_oauth(args: argparse.Namespace) -> int:
     """Sign in once, for a job's refresh token: see oauth.py."""
     from . import oauth
@@ -1285,6 +1310,9 @@ def main(argv: list[str] | None = None) -> int:
     engine = parser.add_argument_group("engine")
     engine.add_argument("--engine", choices=list(ENGINES),
                         help="strands (default): the harness's own agent. claude-code or codex: run that CLI in the target.")
+    engine.add_argument("--codex-auth", dest="codex_auth", choices=list(codex_auth.AUTH_MODES),
+                        help="engine=codex: auto (an API key, else a ChatGPT login), api-key, or chatgpt. "
+                             "ChatGPT runs are serialized because their refresh token rotates.")
     engine.add_argument("--mcp", action="append", metavar="NAME=URL",
                         help="An MCP server the agent connects to, over HTTPS (repeatable; replaces the mcp "
                              "setting): context7=https://mcp.context7.com/mcp. A key in the driver's "
@@ -1436,6 +1464,11 @@ def main(argv: list[str] | None = None) -> int:
     question.add_argument("--task", help="The question. Needed only for the first run.")
     question.add_argument("--message", help="A follow-up, answered with the earlier questions and answers in view.")
     question.set_defaults(func=cmd_ask)
+
+    cx = sub.add_parser("codex", help="Sign in to ChatGPT for Codex tasks and jobs (a Plus/Pro subscription, "
+                                      "not API billing): login, status, or logout.")
+    cx.add_argument("action", choices=["login", "status", "logout"])
+    cx.set_defaults(func=cmd_codex)
 
     sign = sub.add_parser("oauth", help="Sign in once, for the refresh token a job's secret is exchanged from "
                                          "(token_url). Writes it to a file; never prints it.")

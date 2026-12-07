@@ -33,7 +33,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from harness import containers, credentials, egress, git, mcp, session
+from harness import codex_auth, containers, credentials, egress, git, mcp, session
+from harness.config import HarnessConfig
 from harness.exec_target import ExecError
 
 from . import model_list
@@ -56,7 +57,8 @@ STATIC = Path(__file__).parent / "static"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 CHANGE_HEADER = "x-orchestrator"
 # What the harness raises for something the user can fix: shown to them, not a 500.
-USER_ERRORS = (LaunchError, SpecError, session.SessionError, egress.EgressError, containers.ContainerError, git.GitError, ExecError,
+USER_ERRORS = (LaunchError, SpecError, session.SessionError, codex_auth.CodexAuthError, egress.EgressError,
+               containers.ContainerError, git.GitError, ExecError,
                JobsError, TasksError, TokenError, SettingsError, ProfilesError, McpServersError,
                SourcesError, TaskSettingsError, RunnersError)
 LOOPBACK = ("127.0.0.1", "::1")
@@ -70,6 +72,11 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
                hosts: tuple[str, ...] = (), user_header: str = "", local_browser: bool = False) -> FastAPI:
     app = FastAPI(title="burst orchestrator", docs_url=None, redoc_url=None, openapi_url=None)
     allowed = {*LOCAL_HOSTS, *(host.lower() for host in hosts)}
+    codex_flows = codex_auth.LoginFlows()
+
+    def codex_config() -> Any:
+        """The orchestrator's harness config: a real backend has it, a test's may not."""
+        return getattr(backend, "base", None) or HarnessConfig.load(None, {})
 
     @app.middleware("http")
     async def guard(request: Request, call_next: Any) -> Any:
@@ -281,9 +288,11 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
         it may send a key from Settings to the base URL given, so a page elsewhere must not be able to ask."""
         raw = await body(request)
         provider, base_url = str(raw.get("provider") or ""), str(raw.get("base_url") or "")
-        engine = "claude-code" if raw.get("engine") == "claude-code" else ""
+        engine = raw.get("engine") if raw.get("engine") in ("claude-code", "codex") else ""
         check_model(provider, base_url, "", task_providers())  # SpecError: a 400
-        return await run_in_threadpool(model_list.models, provider, base_url, engine)
+        cfg = codex_config()
+        return await run_in_threadpool(model_list.models, provider, base_url, engine,
+                                       codex_auth.is_subscription(cfg))
 
     @app.get("/api/tasks/{slug}")
     def task_detail(slug: str) -> dict[str, Any]:
@@ -424,6 +433,29 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
             raise SettingsError(f"{name} is not set here.")
         back = "the environment's value" if credentials.source(name) else "nothing: it has no value now"
         return {"message": f"Cleared {name}; from now on it is {back}."}
+
+    # --- Settings: Codex's ChatGPT login (not an API key) ---
+
+    @app.get("/api/settings/codex")
+    def codex_status() -> dict[str, Any]:
+        return codex_auth.status(codex_config())
+
+    @app.post("/api/settings/codex/login", status_code=202)
+    async def start_codex_login() -> dict[str, Any]:
+        # The device-code request is a network call: not on the event loop.
+        return await run_in_threadpool(codex_flows.start, codex_config())
+
+    @app.get("/api/settings/codex/login/{ident}")
+    def codex_login_status(ident: str) -> dict[str, Any]:
+        found = codex_flows.get(ident)
+        if found is None:
+            raise HTTPException(404, "No such Codex sign-in (it expired, or the orchestrator restarted).")
+        return found
+
+    @app.delete("/api/settings/codex")
+    async def remove_codex_login() -> dict[str, str]:
+        removed = await run_in_threadpool(codex_auth.remove, codex_config())
+        return {"message": "Removed the Codex login." if removed else "No Codex login was saved."}
 
     # --- Settings: profiles, the other agents a task's lead may hand work to (never with a token) ---
 

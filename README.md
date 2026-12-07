@@ -66,29 +66,50 @@ a headless run stopped on a question for the user, `1` otherwise. The last line 
 output is `HARNESS_RESULT {json}` with the slug, branch, state, PR URL, and claim.
 
 **Codex tasks.** Choose Codex in the orchestrator's New task form, or run
-`harness --engine codex --repo /path/to/repo run SLUG --task "…"`. Set an API
-key in the orchestrator's Settings or the driver's `OPENAI_API_KEY` environment
-variable. Use a sandbox image that includes the Codex CLI, or install it on a
-local or SSH target. Each burst reads its task record and git state. Codex
-writes the outcome, and Burst applies it through the same checks and terminal
-states as other engines. The transcript includes Codex stream events and the
-usage reported per turn. The wall-time budget and sandbox deadline apply.
+`harness --engine codex --repo /path/to/repo run SLUG --task "…"`. Use a
+sandbox image that includes the Codex CLI, or install it on a local or SSH
+target. Each burst reads its task record and git state. Codex writes the
+outcome, and Burst applies it through the same checks and terminal states as
+other engines. A fixup retry resumes the same Codex thread, so it keeps the
+earlier context. The transcript includes Codex stream events and the usage
+reported per turn. The wall-time budget and sandbox deadline apply.
 Per-model-call and dollar budgets require an engine that reports those
 counters, so leave them at zero for Codex.
 
 Use `harness --engine codex chat SLUG` for an interactive task in the
 terminal. If you ask Codex to record a task outcome, Burst applies it when
-you exit the terminal UI.
+you exit the terminal UI. For jobs, set `engine = "codex"` above `[job]` in
+`job.toml`; `harness --engine codex ask SLUG --task "…"` asks a one-off
+question. All four use the same authentication and keep Burst's report-mode
+network rules.
 
-For jobs, set `engine = "codex"` above `[job]` in `job.toml`. You can also
-use `harness --engine codex ask SLUG --task "…"`. Both use the same API key
-as headless tasks and keep Burst's report-mode network rules.
+Codex has two authentication modes:
 
-A ChatGPT Plus or Pro subscription is not API billing. Today, tasks, jobs and
-`ask` need an API key; a browser session can use the subscription's own
-sign-in instead (below). Reusing that sign-in for unattended runs is not just
-a matter of copying a token: Codex rotates its refresh token, so the run must
-keep the refreshed login for the next one.
+- `codex_auth = "api-key"` (or `auto`, the default, with `OPENAI_API_KEY`
+  set): put the key in the orchestrator's Settings or the driver's
+  `OPENAI_API_KEY` environment variable. It is passed only to the Codex
+  process, not to the shell Codex starts.
+- `codex_auth = "chatgpt"` (or `auto` with no API key): use a ChatGPT Plus/Pro
+  subscription. On the machine driving the harness, run `harness codex login`
+  once and open the device URL it prints. In the orchestrator, use Settings →
+  Codex with ChatGPT instead. `harness codex status` shows the account, and
+  `harness codex logout` removes it. No API key or browser token is pasted
+  into a task, job, image or shell. Subscription runs require Codex CLI
+  0.174.0 or newer; API-key runs do not make this check.
+
+The login is saved by the harness in `state_dir/codex/auth.json` (mode 0600),
+not in a repo. For each run the harness writes a private temporary Codex home
+in the target and removes it afterwards; `CODEX_HOME` and API-key variables
+are kept out of the environment of commands Codex starts. Codex's shell is
+also given a permissions profile that denies reading that home, with
+workspace write access and network. A container or cluster target therefore
+no longer runs Codex's shell with full access. Codex refreshes the access
+token in that home, and the refreshed file is copied back before the run
+finishes. Codex rotates the refresh token, so runs using
+one ChatGPT login are serialized (tasks, jobs, `ask` and chat, including
+burst pods sharing the state volume); API-key runs remain concurrent. A
+login belongs to one driver or orchestrator: sign in separately on another
+one rather than copying `auth.json`.
 
 **Run metrics.** `HARNESS_RESULT` (and a job's `HARNESS_JOB`) carries the
 burst's numbers in `metrics`, for whatever launched it to read rather than
@@ -807,7 +828,7 @@ anything the host can, your LAN included — the same reach as `open`.
 ### The driver holds every secret
 
 The harness process is the *driver*; the target is compute. Model credentials
-never leave the driver. Git credentials don't either — or, with
+normally never leave the driver. Git credentials don't either — or, with
 `--egress-inject git` (above), go no further than the gateway. Otherwise: set `HARNESS_GIT_TOKEN`
 (or `GH_TOKEN` / `GITHUB_TOKEN`) on the driver and the harness passes it only on
 its own clone, fetch, and push (`git -c http.extraHeader=...`, never written to
@@ -815,6 +836,17 @@ the repo's config, and scrubbed from any error the model sees). Pull requests ar
 opened from the driver with `gh pr create --repo`. The target needs no token and
 no `gh`; the agent's own `git push` simply has nothing to authenticate with, and
 pushes happen through the terminal-state tools.
+
+The external Codex CLI is the one deliberate exception to "the target never
+sees a model credential": Codex reads its own `auth.json` or API key inside
+the target. Subscription runs receive the ChatGPT file only in a private
+temporary Codex home, and the harness removes it after the run; API-key runs
+receive only the key. Neither is put in the shell environment Codex creates.
+Subscription runs also use a Codex permissions profile that denies their
+shell tool reading the temporary home. This is not an absolute boundary
+against another process running as the same target user (or with its
+privileges), so a container or cluster boundary remains part of the
+protection for a hostile workload.
 
 One residual exposure without `--egress-inject git`: the token is in the argv of
 the harness's git command while it runs inside the target, so a process the
@@ -1186,6 +1218,12 @@ back to the environment's value.
   cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
 - A key that doesn't open an existing `credentials.enc` stops the orchestrator
   from starting. It won't run without the credentials or write over them.
+
+**Codex with ChatGPT.** Settings also starts the device-code sign-in for a
+ChatGPT Plus/Pro subscription, the same login as `harness codex login`. The
+orchestrator keeps the login on its state volume and supplies it to Codex
+tasks, jobs, `ask` and chat; the page shows the account, never the tokens.
+Subscription runs are serialized because Codex rotates their refresh token.
 
 **MCP servers.** Settings also keeps MCP servers for sessions and tasks to
 choose from: a name and an https:// URL, and whether it is on by default (a
@@ -1708,12 +1746,14 @@ every secret needs a `host` for the gateway to add it at. `engine` picks it:
   subscription's token. It is passed `--model <model_id>`, unless
   `claude_args` has a `--model` of its own. Its model calls go through the gateway (use
   `egress_inject = ["model"]` to keep the key there).
+- `codex`: Codex CLI headless in the sandbox, with an API key or a ChatGPT
+  subscription (`codex_auth`), as for tasks above.
 - `opencode`: `opencode run` in the sandbox, with a session's model settings
   (Anthropic, or `llamacpp`/`openai` with `base_url`, which must be on the
   allowlist). Permissions are set to allow its shell and edits: nobody is there
   to answer a prompt.
 
-The last two write `/workspace/report.md`. The harness takes the report and
+The last three write `/workspace/report.md`. The harness takes the report and
 sends it to each of `[job] output`: `stdout`, `file:PATH` (strftime, so `%Y-%m-%d` works),
 `slack:CHANNEL` (chat.postMessage, `SLACK_BOT_TOKEN`) or `slack` (an incoming
 webhook, `SLACK_WEBHOOK_URL`). Slack is posted to from the driver, so the

@@ -701,3 +701,19 @@ def test_quiet_is_for_report_mode_and_check_shows_it(tmp_path):
     assert "  quiet    " in job.describe(spec, job.config(spec))
     plain = job.load(_write_job(tmp_path, BASIC.replace("REPORTS", str(tmp_path / "r")), name="plain"))
     assert "  quiet    " not in job.describe(plain, job.config(plain))
+
+
+def test_report_mode_lets_a_chatgpt_codex_run_refresh_and_report(tmp_path):
+    from harness import job
+    from harness.config import HarnessConfig
+
+    directory = tmp_path / "codex"
+    directory.mkdir()
+    (directory / "prompt.md").write_text("do it")
+    (directory / "job.toml").write_text('engine = "codex"\n[job]\n')
+    spec = job.load(directory)
+    rules = job.write_rules(spec, HarnessConfig(engine="codex", codex_auth="chatgpt"))
+    assert {"host": "chatgpt.com", "method": "POST", "path": "/backend-api/codex/responses*"} in rules
+    assert {"host": "chatgpt.com", "method": "POST",
+            "path": "/backend-api/codex/analytics-events/events"} in rules
+    assert {"host": "auth.openai.com", "method": "POST", "path": "/oauth/token"} in rules
