@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.81.1 (2026-12-08)
+
+### Bug Fixes
+
+- **codex**: Run without approvals, let the agent commit, and keep the sign-in code on screen
+  ([#106](https://github.com/brianporeilly/burst-harness/pull/106),
+  [`b2f7452`](https://github.com/brianporeilly/burst-harness/commit/b2f7452180112787c92b9f0d5e62d855f1c3129f))
+
+
 ## v0.81.0 (2026-12-07)
 
 ### Features
