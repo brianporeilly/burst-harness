@@ -23,21 +23,28 @@ API_URL = "https://api.openai.com"
 MIN_CODEX_VERSION = (0, 174, 0)  # auth.json-protecting permission profiles
 
 
-def mcp_config(cfg: HarnessConfig, protected: str = "", network: bool = False) -> str:
+def mcp_config(cfg: HarnessConfig, protected: str | tuple[str, ...] = (), network: bool = False,
+               writable: tuple[str, ...] = ()) -> str:
     """The target's MCP servers, plus the permissions of a subscription run.
 
     Codex reads auth.json in its own process, outside its shell sandbox. A
-    workspace profile with the run's auth home denied keeps the shell tool
-    from reading it back out. API-key runs need no such profile.
+    workspace profile with the auth homes denied (`protected`) keeps the shell
+    tool from reading it back out. The workspace profile leaves .git and the
+    home directory read-only, so `writable` names what the agent's commands
+    must still write: the repo's git directory (to commit) and, in a container,
+    its home (tools' caches). A denied path wins over a writable one around it.
+    API-key runs need no such profile.
     """
     keys = mcp.direct(cfg)
     lines = []
-    if protected:
+    denied = (protected,) if isinstance(protected, str) else protected
+    if any(denied):
         lines += ["default_permissions = \"burst\"",
                   "[permissions.burst]",
                   'extends = ":workspace"',
-                  "[permissions.burst.filesystem]",
-                  f"{json.dumps(protected)} = \"deny\""]
+                  "[permissions.burst.filesystem]"]
+        lines += [f"{json.dumps(path)} = \"write\"" for path in writable]
+        lines += [f"{json.dumps(path)} = \"deny\"" for path in denied if path]
         if network:
             lines += ["[permissions.burst.network]", "enabled = true"]
     for name, url in mcp.servers(cfg).items():
@@ -51,6 +58,17 @@ def mcp_config(cfg: HarnessConfig, protected: str = "", network: bool = False) -
 
 class CodexError(RuntimeError):
     pass
+
+
+def named_model(cfg: HarnessConfig) -> str:
+    """The model a Codex run asks for: "" for Codex's own default (the harness's default is a Claude model)."""
+    return cfg.model_id if cfg.model_id and cfg.model_id != HarnessConfig.model_id else ""
+
+
+def model_label(ctx: HarnessContext) -> str:
+    """The run's provider and model, as HARNESS_RESULT shows them: the model Codex says it used when none was
+    named, or "default" when it said nothing."""
+    return f"{ctx.cfg.provider} {named_model(ctx.cfg) or ctx.engine_model or 'default'}"
 
 
 class CodexProcess:
@@ -68,6 +86,8 @@ class CodexProcess:
         self.completed = False
         self.tools = 0
         self.errors = 0
+        self.local = isinstance(ctx.target, LocalTarget) or ctx.cfg.target == "ssh"
+        self.git_dir = ""
 
     def prepare(self) -> None:
         if missing := self.target.missing_commands(("codex",)):
@@ -113,11 +133,31 @@ class CodexProcess:
             if not key:
                 raise CodexError(f"Set {API_KEY} for unattended Codex runs.")
             self.key = key
-        # A subscription's shell must not read the login. Codex's workspace
-        # profile can deny that one directory while keeping the network a
-        # workspace-write run had; a container's egress is its target's.
-        self._upload(f"{self.dir}/config.toml",
-                     mcp_config(cfg, self.dir if self.subscription else "", network=self.subscription))
+        self._upload(f"{self.dir}/config.toml", self._settings())
+
+    def _settings(self) -> str:
+        """The run's config.toml: its MCP servers and, for a subscription, the permissions guarding the login.
+
+        A subscription's shell must not read the login. Codex's workspace
+        profile can deny that directory (and, on this machine, the saved login
+        too) while keeping the network a workspace-write run had; a container's
+        egress is its target's. In a container, the container is the boundary:
+        its home is writable too, for the tools' caches. Either way the repo's
+        git directory is writable, which Codex's sandboxes leave read-only: the
+        agent may commit as it goes.
+        """
+        cfg = self.ctx.cfg
+        # None for a job or `ask` without a repo.
+        found = self.target.run_shell("git rev-parse --path-format=absolute --git-common-dir", check=False)
+        self.git_dir = found.stdout.strip() if found.returncode == 0 else ""
+        if not self.subscription:
+            return mcp_config(cfg)
+        denied = (self.dir, str(codex_auth.home(cfg))) if isinstance(self.target, LocalTarget) else (self.dir,)
+        writable = (self.git_dir,) if self.git_dir else ()
+        if not self.local:
+            home = self.target.run_shell('printf %s "$HOME"', check=False, cwd="/").stdout.strip()
+            writable += (home,) if home.startswith("/") and home != "/" else ()
+        return mcp_config(cfg, denied, network=True, writable=writable)
 
     def _upload(self, path: str, content: str) -> None:
         parent = shlex.quote(str(PurePosixPath(path).parent))
@@ -187,16 +227,21 @@ class CodexProcess:
     def _options(self) -> list[str]:
         cfg = self.ctx.cfg
         excluded = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL", "CODEX_HOME"]
-        args = []
+        # Nobody is there to approve a command. `codex -a never exec` does not reach exec (-a is the
+        # interactive CLI's), so the policy is set as config, which exec and exec resume both read.
+        args = ["-c", 'approval_policy="never"']
         if not getattr(self, "_guard_auth", False):
             # --sandbox selects Codex's legacy policy and would bypass the
             # default_permissions profile that guards auth.json.
-            sandbox = "workspace-write" if isinstance(self.target, LocalTarget) or cfg.target == "ssh" else "danger-full-access"
-            args += ["--sandbox", sandbox]
+            local = getattr(self, "local", isinstance(self.target, LocalTarget) or cfg.target == "ssh")
+            args += ["--sandbox", "workspace-write" if local else "danger-full-access"]
+            if local and getattr(self, "git_dir", ""):
+                # workspace-write keeps .git read-only: the agent may commit as it goes.
+                args += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps([self.git_dir])}"]
         args += ["-c", f"shell_environment_policy.exclude={json.dumps(excluded)}",
                  "-c", "check_for_update_on_startup=false"]
-        if cfg.model_id and cfg.model_id != HarnessConfig.model_id:
-            args += ["--model", cfg.model_id]
+        if model := named_model(cfg):
+            args += ["--model", model]
         if cfg.effort:
             args += ["-c", f"model_reasoning_effort={json.dumps(cfg.effort)}"]
         return args
@@ -222,7 +267,7 @@ class CodexProcess:
                                                 for name, value in values.items()))
         self._upload(f"{self.dir}/prompt", prompt)
         transcript.of(self.ctx).codex({"type": "prompt", "text": prompt})
-        args = ["codex", "-a", "never", "exec", "--json", *self._options()]
+        args = ["codex", "exec", "--json", *self._options()]
         if no_repo:
             args.append("--skip-git-repo-check")
         if resume:
@@ -253,7 +298,17 @@ class CodexProcess:
             self.ctx.lead_metrics = self.metrics()
         if code != 0 and not budget.of(self.ctx).reason:
             print(f"! Codex exited with status {code}.", flush=True)
+        if not named_model(self.ctx.cfg) and not self.ctx.engine_model:
+            self.ctx.engine_model = self._session_model()
         return code == 0 and self.completed
+
+    def _session_model(self) -> str:
+        """The model Codex chose itself, from its session record in the run's Codex home; "" if it is not there."""
+        found = self.target.run_shell(
+            f"grep -rhom1 '\"model\":\"[^\"]*\"' {shlex.quote(self.dir)}/sessions 2>/dev/null | head -n1",
+            check=False, cwd="/")
+        name = re.fullmatch(r'"model":"([^"]*)"', found.stdout.strip())
+        return name.group(1) if name and len(name.group(1)) <= 100 else ""
 
     def metrics(self) -> dict[str, Any]:
         return {"tool_calls": self.tools, "tool_errors": self.errors, "codex_turns": self.turns,
@@ -288,7 +343,7 @@ class CodexTask(CodexProcess, TaskOutcome):
             login = self.target.run_shell(f"{prefix} login --with-api-key", stdin=self.key + "\n", check=False)
             if login.returncode:
                 raise CodexError("Codex could not log in with the task's API key.")
-        opts = shlex.join(["-a", "never", *self._options()])
+        opts = shlex.join(self._options())
         command = f"exec {prefix} {opts}"
         for attempt in range(self.ctx.cfg.max_fixup_attempts + 1):
             self.ctx.fixups += int(attempt > 0)

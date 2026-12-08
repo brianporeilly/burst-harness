@@ -49,8 +49,10 @@ AUTH_FILE = "auth.json"
 LOCK_FILE = "burst-auth.lock"
 LOGIN_SECONDS = 15 * 60
 # Suggestions only: a Codex subscription uses Codex's own current default when
-# the model is left empty, and a run may always name another id.
-CODEX_MODELS = ("gpt-5.1-codex-max", "gpt-5.1-codex", "gpt-5.1", "gpt-5-codex", "gpt-5")
+# the model is left empty, and a run may always name another id. The newest
+# models listed in the catalog of the Codex CLI the sandbox image installs
+# (`codex debug models`, 0.174.0), default first.
+CODEX_MODELS = ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra")
 # Settings is a browser: it gets these fixed messages, never an exception's
 # text. The detailed error stays in the orchestrator's log.
 STATUS_ERROR = "The saved Codex login is unusable. Sign in again."

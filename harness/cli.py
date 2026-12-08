@@ -42,7 +42,7 @@ from . import (
 )
 from .agent import OutputLimit, build_agent, call
 from .claude_code import ClaudeCodeEngine
-from .codex import CodexError, CodexTask
+from .codex import CodexError, CodexTask, model_label
 from .config import CONFIG_FILES_ENV, CONFIG_FILENAME, HarnessConfig
 from .context import HarnessContext
 from .exec_target import ExecError, ExecTarget, KubectlTarget, LocalTarget
@@ -495,7 +495,8 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
     result = {
         "slug": ctx.slug, "branch": ctx.branch, "state": state_name, "pr": ctx.pr_url,
         "engine": ctx.cfg.engine, "target": ctx.target.attach_hint() or None, "kept": ctx.kept,
-        "model": f"{ctx.cfg.provider} {models.model_name(ctx.cfg)}", "base_url": ctx.cfg.base_url, "agent": ctx.agent or None,
+        "model": model_label(ctx) if ctx.cfg.engine == "codex" else f"{ctx.cfg.provider} {models.model_name(ctx.cfg)}",
+        "base_url": ctx.cfg.base_url, "agent": ctx.agent or None,
         "delegated": {name: {"calls": used["calls"], "input": used.get("inputTokens", 0),
                              "output": used.get("outputTokens", 0),
                              **({"metrics": {"schema": metrics.METRICS_SCHEMA, **used["metrics"]}}

@@ -1682,8 +1682,12 @@ document.getElementById("credential-form").onsubmit = async (event) => {
 };
 
 let codexLoginTimer = null;
+// While a sign-in is waited for, Settings' refresh every few seconds leaves the box alone: rebuilding it would take
+// the link and the one-time code off the screen.
+let codexSigningIn = false;
 
 async function refreshCodex() {
+  if (codexSigningIn) return;
   const box = document.getElementById("codex-subscription");
   let found;
   try { found = await api("/api/settings/codex"); } catch (err) {
@@ -1709,11 +1713,13 @@ async function refreshCodex() {
 async function startCodexLogin(button, note) {
   clearTimeout(codexLoginTimer);
   button.disabled = true;
+  codexSigningIn = true;
+  const stop = (message) => { codexSigningIn = false; note.textContent = message; button.disabled = false; };
   let found;
   try { found = await api("/api/settings/codex/login", { method: "POST" }); } catch (err) {
-    note.textContent = err.message; button.disabled = false; return;
+    stop(err.message); return;
   }
-  if (found.state === "error") { note.textContent = found.error; button.disabled = false; return; }
+  if (found.state === "error") { stop(found.error); return; }
   note.replaceChildren(
     el("p", {}, "1. Open ", el("a", { href: found.verification_url, target: "_blank", rel: "noopener" },
       found.verification_url), " and sign in."),
@@ -1721,9 +1727,9 @@ async function startCodexLogin(button, note) {
     el("p", { class: "muted" }, "Waiting for the sign-in (the code expires in 15 minutes)..."));
   const poll = async () => {
     try { found = await api(`/api/settings/codex/login/${encodeURIComponent(found.id)}`); }
-    catch (err) { note.textContent = err.message; button.disabled = false; return; }
-    if (found.state === "complete") { await refreshCodex(); loadInfo().catch(() => {}); return; }
-    if (found.state === "error") { note.textContent = found.error; button.disabled = false; return; }
+    catch (err) { stop(err.message); return; }
+    if (found.state === "complete") { codexSigningIn = false; await refreshCodex(); loadInfo().catch(() => {}); return; }
+    if (found.state === "error") { stop(found.error); return; }
     codexLoginTimer = setTimeout(poll, 2000);
   };
   codexLoginTimer = setTimeout(poll, 1500);
