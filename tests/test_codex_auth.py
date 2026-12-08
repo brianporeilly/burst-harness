@@ -2,6 +2,7 @@
 
 import base64
 import copy
+from dataclasses import replace
 import json
 import stat
 import threading
@@ -11,7 +12,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from harness import cli, codex_auth
-from harness.codex import CodexProcess, mcp_config
+from harness.codex import CodexProcess, mcp_config, model_label, named_model
 from harness.config import HarnessConfig
 
 from .test_cli import _args
@@ -260,3 +261,56 @@ def test_expiry_is_a_distinct_device_code_error(monkeypatch):
     with pytest.raises(codex_auth.CodexSignInExpired):
         codex_auth.complete_device_code({"device_auth_id": "device-1", "user_code": "ABCD-EFGH",
                                          "expires_in": 0.001})
+
+
+class _Container:
+    """A target that is not this machine: what `git rev-parse` and `$HOME` answer there."""
+
+    def __init__(self, git_dir="/work/repo/.git", home="/home/agent"):
+        self.answers = {"git rev-parse": git_dir, 'printf %s "$HOME"': home}
+
+    def run_shell(self, command, *, check=True, stdin=None, cwd=None):
+        found = next((value for key, value in self.answers.items() if command.startswith(key)), None)
+        return type("Result", (), {"returncode": 0 if found else 1, "stdout": found or "", "stderr": ""})()
+
+
+def _process(cfg, target, *, subscription=True):
+    process = object.__new__(CodexProcess)
+    process.ctx = type("Ctx", (), {"cfg": cfg, "target": target})()
+    process.target = target
+    process.subscription = subscription
+    process._guard_auth = subscription
+    process.local = False
+    process.dir = "/tmp/burst-codex-test"
+    return process
+
+
+def test_a_container_subscription_run_can_commit_and_write_its_home_but_not_read_the_login(tmp_path):
+    """Codex's workspace profile left .git and the home read-only: `git commit` asked for an approval that
+    `codex exec` rejects, and tools' caches failed. In a container both are writable; the login stays denied."""
+    cfg = config(tmp_path, "chatgpt")
+    settings = _process(cfg, _Container())._settings()
+    assert '"/work/repo/.git" = "write"' in settings and '"/home/agent" = "write"' in settings
+    assert '"/tmp/burst-codex-test" = "deny"' in settings
+    assert str(codex_auth.home(cfg)) not in settings  # the saved login is the driver's, not in the container
+    filesystem = settings.split("[permissions.burst.filesystem]")[1].split("[permissions.burst.network]")[0]
+    assert filesystem.index('= "write"') < filesystem.index('= "deny"')
+
+    # No repo (a job, `ask`), and a home that is no directory: neither is made writable.
+    settings = _process(cfg, _Container(git_dir="", home="/"))._settings()
+    assert '= "write"' not in settings and '"/tmp/burst-codex-test" = "deny"' in settings
+
+
+def test_approvals_are_never_asked_for_and_a_named_model_wins(tmp_path):
+    cfg = replace(config(tmp_path, "api-key"), model_id="gpt-6.2-astra", target="kubectl")
+    process = _process(cfg, _Container(), subscription=False)
+    process.git_dir = "/work/repo/.git"
+    args = process._options()
+    assert args[args.index('approval_policy="never"') - 1] == "-c" and "-a" not in args
+    assert args[args.index("--sandbox") + 1] == "danger-full-access"  # a container's sandbox is the container
+    assert not any(arg.startswith("sandbox_workspace_write") for arg in args)
+    assert args[args.index("--model") + 1] == "gpt-6.2-astra"
+    assert named_model(cfg) == "gpt-6.2-astra"
+    assert named_model(replace(cfg, model_id="")) == "" and named_model(HarnessConfig()) == ""
+    ctx = type("Ctx", (), {"cfg": replace(cfg, model_id="", provider="openai"), "engine_model": ""})()
+    assert model_label(ctx) == "openai default"  # was "openai " with nothing after it

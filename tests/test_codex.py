@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import ask, cli, codex_auth, job, transcript
+from harness import ask, cli, codex, codex_auth, job, transcript
 from harness.exec_target import LocalTarget
 from harness.task_outcome import OUTCOME_PATH
 
@@ -23,6 +23,12 @@ if "login" in sys.argv:
     sys.exit(0)
 assert os.environ.get("CODEX_API_KEY") == "fake-key"
 assert "--json" in sys.argv and "-" == sys.argv[-1]
+# Nobody approves: -a before exec never reached it, so the policy is config that exec reads.
+assert sys.argv[1] == "exec" and "-a" not in sys.argv
+assert sys.argv[sys.argv.index('approval_policy="never"') - 1] == "-c"
+home = pathlib.Path(os.environ["CODEX_HOME"])
+(home / "sessions").mkdir(exist_ok=True)
+(home / "sessions" / "rollout.jsonl").write_text('{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}\n')
 prompt = sys.stdin.read()
 if "--skip-git-repo-check" in sys.argv:
     assert "Write the digest." in prompt and "report.md" in prompt
@@ -30,6 +36,12 @@ if "--skip-git-repo-check" in sys.argv:
     print(json.dumps({"type": "turn.completed"}), flush=True)
     sys.exit(0)
 assert "do the task" in prompt or "could not be applied" in prompt
+import subprocess
+git_dir = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True,
+                         text=True, check=True).stdout.strip()
+# On this machine Codex's workspace-write sandbox, with .git writable: the agent may commit as it goes.
+assert sys.argv[sys.argv.index("--sandbox") + 1] == "workspace-write"
+assert f"sandbox_workspace_write.writable_roots={json.dumps([git_dir])}" in sys.argv
 pathlib.Path("work.txt").write_text("work")
 pathlib.Path(".harness").mkdir(exist_ok=True)
 mode = os.environ["TEST_CODEX_MODE"]
@@ -63,6 +75,15 @@ assert auth["tokens"]["refresh_token"] == "refresh-one"
 config = (home / "config.toml").read_text()
 assert 'default_permissions = "burst"' in config
 assert f'"{home}" = "deny"' in config
+assert sys.argv[1] == "exec" and "-a" not in sys.argv and 'approval_policy="never"' in sys.argv
+import subprocess
+git_dir = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True,
+                         text=True, check=True).stdout.strip()
+assert f'"{git_dir}" = "write"' in config
+# On this machine, the saved login is denied too, and the user's home stays read-only.
+saved = pathlib.Path(os.environ["HARNESS_STATE_DIR"]) / "codex"
+assert f'"{saved}" = "deny"' in config
+assert f'"{os.environ["HOME"]}" = "write"' not in config
 assert "[permissions.burst.network]\nenabled = true" in config
 assert not (home / "env").exists(), "the private env file is sourced, then removed, before Codex starts"
 auth["tokens"]["access_token"] = "access-two"
@@ -94,6 +115,8 @@ def test_codex_burst(origin, tmp_path, monkeypatch, codex_cli, mode, turns):
         monkeypatch.setattr(cli.budget.Budget, "stop_at", lambda self: started + 1)
     report = cli._drive(ctx, "do the task", resume=False)
     assert report == f"  {turns} Codex turn(s)"
+    # No model named: the result says the one Codex chose, from its session record.
+    assert codex.model_label(ctx) == f"{ctx.cfg.provider} gpt-6.2-sol"
     assert ctx.lead_metrics["tokens"]["cache_read"] == (3 * turns if turns else None)
     found = transcript.of(ctx).data(ctx, ctx.terminal, {})
     assert found["agents"][0]["format"] == "codex"

@@ -109,7 +109,7 @@ from . import agent_sandbox, budget, loops, containers, codex_auth, credentials,
 from .claude_code import REMOTE_DIR as REMOTE_ENV_DIR
 from .claude_code import ClaudeCodeEngine
 from .codex import API_URL as CODEX_API_URL
-from .codex import CodexError, CodexProcess
+from .codex import CodexError, CodexProcess, model_label
 from .config import HarnessConfig
 from .context import HarnessContext
 from .exec_target import SubprocessTarget
@@ -996,7 +996,8 @@ def run(spec: JobSpec, cfg: HarnessConfig, *,
         **({"quiet": True} if hushed else {}),
         "seconds": round(time.time() - started), "delivery_errors": failures or None,
         "reason": None if report is not None else reason,
-        **({"model": f"{ctx.cfg.provider} {models.model_name(ctx.cfg)}", "agent": ctx.agent or None,
+        **({"model": model_label(ctx) if ctx.cfg.engine == "codex" else f"{ctx.cfg.provider} {models.model_name(ctx.cfg)}",
+            "agent": ctx.agent or None,
             "delegated": {name: used["calls"] for name, used in ctx.delegated.items()} or None,
             "metrics": metrics.burst(ctx.lead_metrics, ctx.delegated, seconds=time.time() - started,
                                      fixups=ctx.fixups, handoffs=0),

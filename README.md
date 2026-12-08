@@ -74,7 +74,12 @@ other engines. A fixup retry resumes the same Codex thread, so it keeps the
 earlier context. The transcript includes Codex stream events and the usage
 reported per turn. The wall-time budget and sandbox deadline apply.
 Per-model-call and dollar budgets require an engine that reports those
-counters, so leave them at zero for Codex.
+counters, so leave them at zero for Codex. Nobody is there to approve a
+command, so Codex runs with `approval_policy="never"`: a command its sandbox
+refuses fails rather than waiting. The repo's git directory is writable in
+every mode, so the agent may commit as it goes. Leave the model empty for
+Codex's own default; `HARNESS_RESULT`'s `model` then names the one Codex
+used.
 
 Use `harness --engine codex chat SLUG` for an interactive task in the
 terminal. If you ask Codex to record a task outcome, Burst applies it when
@@ -101,11 +106,13 @@ The login is saved by the harness in `state_dir/codex/auth.json` (mode 0600),
 not in a repo. For each run the harness writes a private temporary Codex home
 in the target and removes it afterwards; `CODEX_HOME` and API-key variables
 are kept out of the environment of commands Codex starts. Codex's shell is
-also given a permissions profile that denies reading that home, with
-workspace write access and network. A container or cluster target therefore
-no longer runs Codex's shell with full access. Codex refreshes the access
-token in that home, and the refreshed file is copied back before the run
-finishes. Codex rotates the refresh token, so runs using
+also given a permissions profile that denies reading that home (on the
+driver's own machine, the saved login too), with workspace write access, the
+repo's git directory, and network. In a container or cluster target the
+container's home is writable as well, for tools' caches; the rest of its
+filesystem stays read-only, so Codex's shell does not run with full access.
+Codex refreshes the access token in that home, and the refreshed file is
+copied back before the run finishes. Codex rotates the refresh token, so runs using
 one ChatGPT login are serialized (tasks, jobs, `ask` and chat, including
 burst pods sharing the state volume); API-key runs remain concurrent. A
 login belongs to one driver or orchestrator: sign in separately on another

@@ -113,3 +113,21 @@ def test_model_fields_are_suggested_from_the_provider_and_still_typed():
                   'document.getElementById("fallback-model")'):
         assert f"suggestModels({field}" in text, field
     assert '"claude-sonnet-5-5", "claude-haiku-5-5"]' not in text
+
+
+def test_settings_refresh_leaves_a_codex_sign_in_on_screen():
+    """Settings refreshes every few seconds, and refreshCodex rebuilt the Codex box each time: the sign-in's link
+    and one-time code showed for a moment, then were gone. While a sign-in is waited for, the box is left alone,
+    and every way the wait ends lets the refresh back in."""
+    text = PAGE.read_text()
+    assert "setInterval(() => views[tab](), 3000)" in text  # what made it disappear
+    refresh = text[text.index("async function refreshCodex()"):text.index("async function startCodexLogin(")]
+    assert refresh.index("if (codexSigningIn) return;") < refresh.index("box.replaceChildren(")
+    login = text[text.index("async function startCodexLogin("):text.index("// --- MCP servers")]
+    assert login.index("codexSigningIn = true;") < login.index('api("/api/settings/codex/login", { method: "POST" })')
+    assert "const stop = (message) => { codexSigningIn = false;" in login
+    assert 'if (found.state === "complete") { codexSigningIn = false; await refreshCodex();' in login
+    # Each early return after the wait starts goes through stop() (or the completion above).
+    for line in login.splitlines():
+        if "return;" in line and "codexSigningIn" not in line:
+            assert "stop(" in line, line
