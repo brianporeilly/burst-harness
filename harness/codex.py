@@ -322,7 +322,9 @@ class CodexTask(CodexProcess, TaskOutcome):
     def prepare(self) -> None:
         super().prepare()
         self._exclude_outcome()
-        self.project_dir = f"{self.dir}/project"
+        # Beside the run's Codex home, not in it: a subscription run's shell is denied that home (mcp_config), and
+        # the agent runs this tool, which writes its records here.
+        self.project_dir = f"{self.dir}-project"
         self.project_tool = f"{self.project_dir}/project_tool.py"
         self.has_project_tool = False
         if self.ctx.project or self.ctx.setup_round:
@@ -333,7 +335,11 @@ class CodexTask(CodexProcess, TaskOutcome):
             if getattr(self, "has_project_tool", False):
                 self._count_project_records()
         finally:
-            super().cleanup()
+            try:
+                super().cleanup()
+            finally:
+                if getattr(self, "project_dir", ""):
+                    self.target.run_shell(f"rm -rf {shlex.quote(self.project_dir)}", cwd="/", check=False)
 
     def interactive(self, prompt: str) -> None:
         values = {name: value for name, value in self._env().items() if name != "CODEX_API_KEY"}
