@@ -109,8 +109,8 @@ are kept out of the environment of commands Codex starts. Codex's shell is
 also given a permissions profile that denies reading that home (on the
 driver's own machine, the saved login too), with workspace write access, the
 repo's git directory, and network. In a container or cluster target the
-container's home is writable as well, for tools' caches; the rest of its
-filesystem stays read-only, so Codex's shell does not run with full access.
+container's home and `build_cache` are writable as well, for tools' caches;
+the rest of its filesystem stays read-only, so Codex's shell does not run with full access.
 Codex refreshes the access token in that home, and the refreshed file is
 copied back before the run finishes. Codex rotates the refresh token, so runs using
 one ChatGPT login are serialized (tasks, jobs, `ask` and chat, including
