@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.81.2 (2026-12-09)
+
+### Bug Fixes
+
+- **codex**: Put the project tool where a subscription run's shell can reach it
+  ([#107](https://github.com/brianporeilly/burst-harness/pull/107),
+  [`4241863`](https://github.com/brianporeilly/burst-harness/commit/4241863428a4ea608716719b7fc99b84da3e231f))
+
+
 ## v0.81.1 (2026-12-08)
 
 ### Bug Fixes
