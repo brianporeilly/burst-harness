@@ -207,3 +207,50 @@ def test_codex_task_chat_applies_the_outcome(origin, tmp_path, codex_cli, monkey
     args = _args(repo=str(tmp_path / "work"), repo_url=str(origin), engine="codex")
     assert cli.cmd_chat(args) == 0
     assert "Discussed it" in git(origin, "show", "harness/t:docs/tasks/t.md")
+
+
+PROJECT_FAKE = r"""#!PYTHON
+import json, os, pathlib, re, subprocess, sys
+
+if "--version" in sys.argv:
+    print("codex-cli 0.174.0")
+    sys.exit(0)
+home = pathlib.Path(os.environ["CODEX_HOME"])
+prompt = sys.stdin.read()
+tool = re.search(r"python3 (\S+project_tool\.py)", prompt).group(1)
+# The run's Codex home is denied to the shell (config.toml): the tool the agent runs must not be in it.
+assert f'"{home}" = "deny"' in (home / "config.toml").read_text()
+assert not pathlib.Path(tool).resolve().is_relative_to(home.resolve()), tool
+status = subprocess.run([sys.executable, tool, "status"], capture_output=True, text=True)
+assert status.returncode == 0 and "M1" in status.stdout, status.stderr
+pathlib.Path(os.environ["TEST_TOOL_FILE"]).write_text(tool)
+pathlib.Path(".harness").mkdir(exist_ok=True)
+pathlib.Path(".harness/outcome.json").write_text(json.dumps({
+    "state": "pause", "summary": "read the milestone", "next_step": "build it"}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 2, "output_tokens": 1}}), flush=True)
+"""
+
+
+def test_a_subscription_runs_project_tool_is_outside_the_denied_codex_home(origin, tmp_path, monkeypatch):
+    """The project tool was put in the run's Codex home, which a subscription run's shell is denied: in a project
+    the agent could not run it ("the project tool is inaccessible"), so it could not tick, log or decide."""
+    from .test_project import _project_origin
+
+    _project_origin(tmp_path, origin)
+    state = tmp_path / "state"
+    cfg = cli.HarnessConfig(state_dir=str(state), codex_auth="chatgpt")
+    codex_auth.save(cfg, {"auth_mode": "chatgpt", "tokens": {"id_token": "", "access_token": "a", "refresh_token": "r"},
+                          "last_refresh": "2026-01-01T00:00:00Z"})
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
+    monkeypatch.setenv("HARNESS_CODEX_AUTH", "chatgpt")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("TEST_TOOL_FILE", str(tmp_path / "tool-path"))
+    script = tmp_path / "codex"
+    script.write_text(PROJECT_FAKE.replace("PYTHON", sys.executable))
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    ctx = cli._open(_args(repo=str(tmp_path / "work"), repo_url=str(origin), engine="codex"))
+    assert cli._start(ctx, "") == "  1 Codex turn(s)"
+    assert ctx.project and ctx.terminal == "paused"
+    assert not Path((tmp_path / "tool-path").read_text()).parent.exists()  # removed with the run's Codex home
