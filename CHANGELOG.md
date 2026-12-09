@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.81.3 (2026-12-09)
+
+### Bug Fixes
+
+- **codex**: Let a subscription run's builds write the build cache
+  ([#108](https://github.com/brianporeilly/burst-harness/pull/108),
+  [`5f05fa8`](https://github.com/brianporeilly/burst-harness/commit/5f05fa84f8a47b4cf04bc9715eafdc8d76323b92))
+
+
 ## v0.81.2 (2026-12-09)
 
 ### Bug Fixes
