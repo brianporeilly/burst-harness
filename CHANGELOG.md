@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.81.4 (2026-12-09)
+
+### Bug Fixes
+
+- **orchestrator**: Keep a burst Job's dollar signs as written
+  ([#109](https://github.com/brianporeilly/burst-harness/pull/109),
+  [`a11a448`](https://github.com/brianporeilly/burst-harness/commit/a11a4483774584f18868d530f22a33a099a979c2))
+
+
 ## v0.81.3 (2026-12-09)
 
 ### Bug Fixes
