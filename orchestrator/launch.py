@@ -46,6 +46,12 @@ HANDOFF_TTL = 15 * 60
 # How often a Job is looked at while it runs.
 POLL = 5.0
 # Variables Kubernetes sets in a pod about itself and its namespace's Services: the orchestrator's, not a burst's.
+def literal(text: str) -> str:
+    """`text` as a container's command or an env value gives it to the process: Kubernetes expands `$(NAME)` there
+    and reads `$$` as `$`, so a prompt's `echo $$` arrived as `echo $`. Each `$` doubled is a `$` again."""
+    return text.replace("$", "$$")
+
+
 POD_OWN = re.compile(r"HOSTNAME|KUBERNETES_[A-Z0-9_]*|[A-Z0-9_]+_(?:SERVICE_HOST|SERVICE_PORT[A-Z0-9_]*|PORT[A-Z0-9_]*)")
 SERVICE_ACCOUNT_NAMESPACE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 # The exit status of a burst whose Job went away without saying how it ended.
@@ -221,9 +227,10 @@ class Jobs:
                         "containers": [{
                             "name": "burst",
                             "image": self.image,
-                            "command": [sys.executable, "-m", "orchestrator.burst", str(output), "--", *argv],
+                            "command": [literal(arg) for arg in (sys.executable, "-m", "orchestrator.burst", str(output),
+                                                                 "--", *argv)],
                             "workingDir": str(REPO),
-                            "env": [{"name": k, "value": v} for k, v in sorted(env.items())
+                            "env": [{"name": k, "value": literal(v)} for k, v in sorted(env.items())
                                     if not POD_OWN.fullmatch(k)],
                             "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                                                 "capabilities": {"drop": ["ALL"]}},
