@@ -2,6 +2,7 @@
 handed over once, followed to its end, stopped, and followed again by a restarted orchestrator."""
 
 import json
+import re
 import os
 import threading
 from dataclasses import replace
@@ -403,3 +404,25 @@ def test_a_job_runs_pod_trades_its_token_with_tasks_off(tmp_path, cluster):
     token = runner.launcher.handoffs.offer({"GITHUB_TOKEN": "ghp-test-not-real"})
     assert client.post(HANDOFF_PATH, headers={"Authorization": f"Bearer {token}"}).json() == \
         {"env": {"GITHUB_TOKEN": "ghp-test-not-real"}}
+
+
+def _expanded(text, env):
+    """What Kubernetes gives the process for a command or env value: `$(NAME)` expanded, `$$` read as `$`."""
+    return re.sub(r"\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)",
+                  lambda m: "$" if m.group(0) == "$$" else env.get(m.group(1), m.group(0)), text)
+
+
+def test_a_prompt_and_settings_reach_the_pod_with_their_dollars(tmp_path, cluster, monkeypatch):
+    """The Job's command and env are expanded by Kubernetes: a prompt's `$$` arrived as `$` (`echo $$` printed a
+    `$`), and `$(NAME)` would have become another variable's value."""
+    monkeypatch.setenv("HARNESS_BRANCH_PREFIX", "cost$(HOSTNAME)$$/")
+    runner = _runner(tmp_path)
+    prompt = "Run `echo $$; ls -d /proc/$$` and `echo $(HOSTNAME) $HOME`."
+    runner.create({"repo": "me/proj", "prompt": prompt, "slug": "dollars"})
+    _, job = cluster.only()
+    (container,) = job["manifest"]["spec"]["template"]["spec"]["containers"]
+    env = {e["name"]: e["value"] for e in container["env"]}
+    pod_env = {"HOSTNAME": "pod-1", **{name: _expanded(value, {}) for name, value in env.items()}}
+    command = [_expanded(arg, pod_env) for arg in container["command"]]
+    assert command[-1] == prompt
+    assert pod_env["HARNESS_BRANCH_PREFIX"] == "cost$(HOSTNAME)$$/"
