@@ -314,3 +314,13 @@ def test_approvals_are_never_asked_for_and_a_named_model_wins(tmp_path):
     assert named_model(replace(cfg, model_id="")) == "" and named_model(HarnessConfig()) == ""
     ctx = type("Ctx", (), {"cfg": replace(cfg, model_id="", provider="openai"), "engine_model": ""})()
     assert model_label(ctx) == "openai default"  # was "openai " with nothing after it
+
+
+def test_a_container_subscription_run_can_write_the_build_cache_it_was_given(tmp_path):
+    """The harness points CARGO_HOME and CARGO_TARGET_DIR (and a pool its NUGET_PACKAGES) at build_cache, which the
+    workspace profile left read-only: builds failed to write there. Writable when the sandbox has it, not otherwise."""
+    cfg = replace(config(tmp_path, "chatgpt"), build_cache="/cache")
+    given = _Container()
+    given.env = (("CARGO_HOME", "/cache/cargo"), ("CARGO_TARGET_DIR", "/cache/target/repo"))
+    assert '"/cache" = "write"' in _process(cfg, given)._settings()
+    assert '"/cache" = "write"' not in _process(cfg, _Container())._settings()  # not there in this sandbox

@@ -142,7 +142,7 @@ class CodexProcess:
         profile can deny that directory (and, on this machine, the saved login
         too) while keeping the network a workspace-write run had; a container's
         egress is its target's. In a container, the container is the boundary:
-        its home is writable too, for the tools' caches. Either way the repo's
+        its home and the build cache are writable too, for the tools' caches. Either way the repo's
         git directory is writable, which Codex's sandboxes leave read-only: the
         agent may commit as it goes.
         """
@@ -157,6 +157,10 @@ class CodexProcess:
         if not self.local:
             home = self.target.run_shell('printf %s "$HOME"', check=False, cwd="/").stdout.strip()
             writable += (home,) if home.startswith("/") and home != "/" else ()
+            # The build cache, when the sandbox has it (cli._build_cache put CARGO_HOME in the agent's environment):
+            # builds write there (CARGO_HOME, CARGO_TARGET_DIR, a pool's NUGET_PACKAGES).
+            if cfg.build_cache.startswith("/") and "CARGO_HOME" in dict(getattr(self.target, "env", ())):
+                writable += (cfg.build_cache,)
         return mcp_config(cfg, denied, network=True, writable=writable)
 
     def _upload(self, path: str, content: str) -> None:
