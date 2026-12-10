@@ -28,7 +28,7 @@ from strands.vended_plugins.skills import AgentSkills
 from strands.vended_tools import handoff_to_user, shell
 
 from . import (agents, budget, handover, images, loops, mcp, metrics, repo_rules, resources, setup_round, steering, terminal,
-               transcript)
+               tool_log, transcript)
 from .exec_sandbox import WRITING, file_tools
 from .exec_target import ExecTarget, LocalTarget
 from .guardrails import GitGuardrails
@@ -390,6 +390,7 @@ def delegate_function(target: ExecTarget, cfg: HarnessConfig, usage: dict[str, d
                     limits.watch(helper, helper_cfg)
                 looping = loops.Loops(helper_cfg, delegate=True)
                 looping.watch(helper)
+                tool_log.watch(helper, helper_cfg)
                 if record is not None:
                     record.watch(helper, agent, task)
                 if watch is not None:
@@ -565,6 +566,7 @@ def build_agent(ctx: HarnessContext) -> tuple[Agent, SnapshotSessionManager]:
     )
     limits.watch(agent, cfg, lead=True)
     loops.of(ctx).watch(agent)
+    tool_log.watch(agent, cfg)
     steering.Watch(cfg, ctx).watch(agent)
     transcript.of(ctx).watch(agent)
     return agent, session

@@ -561,6 +561,22 @@ a chunk at a time isn't one. Replayed over 422 earlier runs, it stopped 6, all
 stuck (the 2.5-hour one at call 204), and no good run; one notch looser
 stopped good runs.
 
+**What each tool call was, in the log.** Under Strands' `Tool #N: name` line,
+the harness prints what the call was (a shell's command, a file tool's path,
+anything else as JSON) and how it went (exit code and output size, or the
+error's first line), newlines collapsed and cut at `tool_log_chars` (160):
+
+```
+Tool #57: sandbox_shell
+  #57 > cd /workspace && pytest -x tests/test_db.py  (same as #50, 8th time)
+  #57 < exit 1, 2.3 kB
+```
+
+A call made before with the same input, as the cycle check counts it, says
+which and how often, so a loop shows while the run goes. Tokens the harness
+sends and a URL's credentials are masked; a secret written into a command is
+not, beyond the cut. `tool_log_chars = 0` turns both lines off.
+
 **Rust without rustup.** The sandbox image's Rust is Fedora's, updated with the
 image, with the wasm32-unknown-unknown target. There is no rustup, since it would
 fetch toolchains into every fresh sandbox. In a sandbox with Rust and no rustup,
