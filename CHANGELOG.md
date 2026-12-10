@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.82.0 (2026-12-10)
+
+### Features
+
+- **harness**: Log what each tool call was and how it went
+  ([#110](https://github.com/brianporeilly/burst-harness/pull/110),
+  [`218f86e`](https://github.com/brianporeilly/burst-harness/commit/218f86ed828bf52eaef2505de0f2d84b0f582d40))
+
+
 ## v0.81.4 (2026-12-09)
 
 ### Bug Fixes
