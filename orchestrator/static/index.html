@@ -125,6 +125,9 @@
     <form id="task-form" autocomplete="off">
       <label>Repository <input type="text" name="repo" placeholder="owner/repo, or https://host/owner/repo.git; empty to ask a question"></label>
       <label>What to do <textarea name="prompt" required style="min-height:140px" placeholder="Fix the flaky test in tests/test_api.py and open a PR."></textarea></label>
+      <div id="task-profile-box" class="hidden">
+        <label>Profile <select name="profile"><option value="">None: the engine and model below</option></select></label>
+      </div>
       <div class="grid2">
         <label>Engine
           <select name="engine"><option value="strands">Strands (the harness's own agent)</option>
@@ -203,7 +206,7 @@
       <label class="inline"><input type="checkbox" name="draft"> Open the PR as a draft</label>
       <label class="inline"><input type="checkbox" name="auto_continue"> Once its PR is merged, start the next round by itself</label>
       <label class="inline"><input type="checkbox" name="auto_review"> Review each PR with
-        <input type="text" name="auto_review_model" placeholder="claude-opus-5-5" style="width:12em">
+        <select name="auto_review_by"></select>
         and fix what the reviewer asks, up to <input type="number" name="auto_review_cycles" min="1" max="10" value="3" style="width:4em"> times</label>
       <label class="inline"><input type="checkbox" name="setup"> Set up this repo as a project: turn its foundation document (or this prompt) into a plan with milestones, for a PR to review first</label>
       <label class="inline"><input type="checkbox" name="keep_conversation"> Carry each burst's conversation into the next (otherwise each starts fresh from the task document and git)</label>
@@ -1173,26 +1176,57 @@ const REVIEWERS = [["", "Claude Code (its default model)"], ["claude-opus-5-5", 
   ["claude-sonnet-5-5", "Claude Code: Sonnet 5.5"]];
 const reviewable = (t) => t.repo && t.pr && !["queued", "running", "merged"].includes(t.state)
   && !["merged", "closed"].includes(t.pr_state);
+// A choice of reviewer: Claude Code with a model, or one of Settings' profiles, `current` chosen ({model} or
+// {profile}, as a task keeps it; nothing for the first). Its values are "model:ID" and "profile:NAME" (reviewerOf).
+function reviewerChoice(choice, current) {
+  const want = current ? (current.profile ? `profile:${current.profile}` : `model:${current.model || ""}`) : "";
+  const pick = () => {
+    if (!want) return;
+    if (![...choice.options].some((option) => option.value === want))  // a model typed once, or a profile since removed
+      choice.append(el("option", { value: want }, current.profile ? `Profile: ${current.profile}` : `Claude Code: ${current.model}`));
+    choice.value = want;
+  };
+  choice.replaceChildren(...REVIEWERS.map(([model, label]) => el("option", { value: `model:${model}` }, label)));
+  pick();
+  const asked = choice.dataset.asked = String(Number(choice.dataset.asked || 0) + 1);
+  api("/api/settings/profiles").then((found) => {
+    if (choice.dataset.asked !== asked) return;  // chosen again since (a clone's form, filled after it opened)
+    choice.append(...(found.profiles || []).filter((p) => `profile:${p.name}` !== want).map((p) =>
+      el("option", { value: `profile:${p.name}` }, `Profile: ${p.name}`)));
+    pick();
+  }).catch(() => {});
+  return choice;
+}
+const reviewerOf = (value) => {
+  const at = value.indexOf(":"), name = value.slice(at + 1);
+  return value.slice(0, at) === "profile" ? { profile: name } : { model: name };
+};
 function reviewForm(t) {
-  const choice = el("select", {}, ...REVIEWERS.map(([model, label]) => el("option", { value: `model:${model}` }, label)));
-  api("/api/settings/profiles").then((found) => choice.append(...(found.profiles || []).map((p) =>
-    el("option", { value: `profile:${p.name}` }, `Profile: ${p.name}`)))).catch(() => {});
+  const choice = reviewerChoice(el("select"), null);
   return el("form", { onsubmit: (event) => { event.preventDefault();
-    const [kind, name] = [choice.value.slice(0, choice.value.indexOf(":")), choice.value.slice(choice.value.indexOf(":") + 1)];
     taskAct("Review", () => api(`/api/tasks/${t.slug}/review`, { method: "POST",
-      body: JSON.stringify(kind === "profile" ? { profile: name } : { model: name }) })); } },
+      body: JSON.stringify(reviewerOf(choice.value)) })); } },
     el("label", {}, "Review the PR with ", choice),
     el("p", { class: "muted" }, "A fresh context, read-only on the PR's branch. It approves or requests changes as the forge's reviewer "
       + "(a comment, when no reviewer token is set), which the task's next burst reads when you continue it. "
       + "The task stays as it is."),
     el("div", { class: "row" }, el("button", { type: "submit" }, "Review")));
 }
-// The review loop as the API takes it: a model id, or a profile's name (one of Settings' profiles).
-function reviewLoop(who, cycles) {
-  who = (who || "").trim() || "claude-opus-5-5";
-  const loop = { max_cycles: Number(cycles) || 3 };
-  if (/^claude-/.test(who)) loop.model = who; else loop.profile = who;
-  return loop;
+// The review loop as the API takes it: its reviewer (a reviewerChoice's value) and how many fixes. Opus reviews
+// unless another is chosen.
+const LOOP_REVIEWER = { model: "claude-opus-5-5" };
+const reviewLoop = (choice, cycles) => ({ ...reviewerOf(choice), max_cycles: Number(cycles) || 3 });
+// A task's review loop, on or off: its reviewer and fixes chosen while it is off, and shown while it is on.
+function reviewLoopToggle(t) {
+  const on = t.auto_review;
+  const who = reviewerChoice(el("select", { disabled: !!on }), on || LOOP_REVIEWER);
+  const cycles = el("input", { type: "number", min: 1, max: 10, value: on ? on.max_cycles : 3, style: "width:4em",
+                               disabled: !!on });
+  return el("label", { class: "inline" }, el("input", { type: "checkbox", checked: !!on, onchange: (event) =>
+    taskAct(event.target.checked ? "Review loop on" : "Review loop off", () => api(`/api/tasks/${t.slug}/auto-review`,
+      { method: "POST", body: JSON.stringify(event.target.checked ? { on: true, ...reviewLoop(who.value, cycles.value) } : { on: false }) })) }),
+    " Review each PR with ", who, " and fix what the reviewer asks, up to ", cycles,
+    " times; approved, it's yours to merge", on ? " (turn it off to change these)" : "");
 }
 // Where a task's review loop stands.
 function reviewLoopLine(t) {
@@ -1290,10 +1324,7 @@ async function renderTask() {
       taskAct(event.target.checked ? "Auto-continue on" : "Auto-continue off", () => api(`/api/tasks/${t.slug}/auto-continue`,
         { method: "POST", body: JSON.stringify({ on: event.target.checked }) })) }),
       " Once its PR is merged, start the next round by itself (it stops at a round that ends without a PR)") : null,
-    t.repo ? el("label", { class: "inline" }, el("input", { type: "checkbox", checked: !!t.auto_review, onchange: (event) =>
-      taskAct(event.target.checked ? "Review loop on" : "Review loop off", () => api(`/api/tasks/${t.slug}/auto-review`,
-        { method: "POST", body: JSON.stringify(event.target.checked ? { on: true, ...reviewLoop("", 3) } : { on: false }) })) }),
-      " Review each PR (Opus, up to 3 fixes) and fix what the reviewer asks; approved, it's yours to merge") : null,
+    t.repo ? reviewLoopToggle(t) : null,
     reviewLoopLine(t),
     attentionLine(t),
     !t.from_slack ? el("label", { class: "inline" }, el("input", { type: "checkbox", checked: !!t.notify, onchange: (event) =>
@@ -1377,6 +1408,7 @@ async function openTaskForm(spec) {
   document.getElementById("task-form-error").textContent = "";
   document.getElementById("task-create-title").textContent = spec ? `New task, like ${spec.from}` : "New task";
   await Promise.all([taskDelegates(), mcpPicker(document.getElementById("task-mcp")), taskRunners()]);
+  reviewerChoice(taskForm.auto_review_by, LOOP_REVIEWER);
   if (spec) fillTaskForm(spec);
   taskModelFields();  // the fields for its provider: settings set after, as changing provider clears them
   if (spec) fillTaskSettings(spec);
@@ -1397,7 +1429,13 @@ function fillTaskForm(spec) {
   for (const name of ["draft", "auto_continue", "keep_conversation", "setup", "notify"])
     if (taskForm[name]) taskForm[name].checked = !!spec[name];
   taskForm.auto_review.checked = !!spec.auto_review;
-  taskForm.auto_review_model.value = spec.auto_review ? (spec.auto_review.profile || spec.auto_review.model || "") : "";
+  reviewerChoice(taskForm.auto_review_by, spec.auto_review || LOOP_REVIEWER);
+  if (spec.profile) {  // a profile since removed is still shown, for the task to be refused rather than changed
+    if (![...taskForm.profile.options].some((option) => option.value === spec.profile))
+      taskForm.profile.append(el("option", { value: spec.profile }, spec.profile));
+    taskForm.profile.value = spec.profile;
+    document.getElementById("task-profile-box").classList.remove("hidden");
+  }
   taskForm.auto_review_cycles.value = spec.auto_review ? spec.auto_review.max_cycles : 3;
   if (spec.delegate_to) for (const box of document.querySelectorAll("#task-delegates [data-boxes] input"))
     box.checked = spec.delegate_to.includes(box.value);
@@ -1442,13 +1480,19 @@ function codexAuthNote(held) {
 // default provider is a plugin that gives it an endpoint of its own.
 function taskModelFields() {
   if (!defaults) return;
+  const profile = taskForm.profile.value;
+  if (profile) taskForm.engine.value = "strands";
+  taskForm.engine.disabled = !!profile;
+  for (const name of ["model", "context_window"]) taskForm[name].disabled = !!profile;
+  for (const id of ["task-settings", "task-probe-row", "task-probe-note"])
+    document.getElementById(id).classList.toggle("hidden", !!profile);
   const claude = taskForm.engine.value === "claude-code";
   const codex = taskForm.engine.value === "codex";
   const endpoint = claude && defaults.claude_endpoint;
   const provider = codex ? "openai" : claude && !endpoint ? "anthropic" : taskForm.provider.value || defaults.provider;
   const own = provider === defaults.provider && !(claude && !endpoint && defaults.provider !== "anthropic");
-  taskForm.provider.disabled = claude || codex;
-  taskForm.base_url.disabled = claude || codex;
+  taskForm.provider.disabled = claude || codex || !!profile;
+  taskForm.base_url.disabled = claude || codex || !!profile;
   // Only a server of your own needs its URL; Anthropic, the other built-ins and a plugin know theirs. openai is
   // OpenAI's own API without one, or any compatible server's with it.
   const server = ["llamacpp", "openai"].includes(provider);
@@ -1458,7 +1502,9 @@ function taskModelFields() {
   taskForm.context_window.placeholder = own ? `default (${defaults.context_window})` : "default (1000000)";
   const held = credentialsHeld;
   const key = held.anthropic_api_key || (claude && held.claude_oauth_token);
-  document.getElementById("task-model-note").textContent = codex
+  document.getElementById("task-model-note").textContent = profile
+    ? `Led by profile ${profile} (Settings), on Strands: its model and settings, and whoever it delegates to.`
+    : codex
     ? codexAuthNote(held)
     : endpoint
     ? `Claude Code uses provider ${defaults.provider}'s own endpoint and token.`
@@ -1482,8 +1528,6 @@ function taskModelFields() {
   taskSettingsFields(claude || codex);
   suggestModels(taskForm.model, ...(codex ? ["openai", ""] : claude && !endpoint ? ["anthropic", ""] : providerAsked(taskForm.provider.value, taskForm.base_url.value.trim())),
                 claude ? "claude-code" : codex ? "codex" : "");
-  // The reviewer: Claude Code (a review without a profile runs on it), or a profile's name typed.
-  suggestModels(taskForm.auto_review_model, "anthropic", "", "claude-code");
 }
 
 // --- the task's model settings ---
@@ -1593,7 +1637,7 @@ document.getElementById("task-probe").onclick = async () => {
     document.getElementById("task-settings").querySelector('[data-for="thinking"]').classList.add("hidden");
 };
 
-taskForm.engine.onchange = taskForm.provider.onchange = taskForm.base_url.onchange = taskModelFields;
+taskForm.engine.onchange = taskForm.provider.onchange = taskForm.base_url.onchange = taskForm.profile.onchange = taskModelFields;
 taskForm.onsubmit = async (event) => {
   event.preventDefault();
   const error = document.getElementById("task-form-error");
@@ -1601,8 +1645,10 @@ taskForm.onsubmit = async (event) => {
   const data = Object.fromEntries(new FormData(taskForm));
   data.draft = taskForm.draft.checked;
   data.auto_continue = taskForm.auto_continue.checked;
-  data.auto_review = taskForm.auto_review.checked ? reviewLoop(taskForm.auto_review_model.value,
+  data.auto_review = taskForm.auto_review.checked ? reviewLoop(taskForm.auto_review_by.value,
     taskForm.auto_review_cycles.value) : null;
+  delete data.auto_review_by;
+  delete data.auto_review_cycles;
   data.keep_conversation = taskForm.keep_conversation.checked;
   data.setup = taskForm.setup.checked;
   data.notify = !document.getElementById("task-notify").hidden && taskForm.notify.checked;
@@ -1612,9 +1658,13 @@ taskForm.onsubmit = async (event) => {
     delete data.thinking;
   }
   if (["claude-code", "codex"].includes(taskForm.engine.value)) { delete data.max_tokens; delete data.model_params; delete data.thinking; }
-  if (!["claude-code", "codex"].includes(taskForm.engine.value) && taskParams() === null) {
+  if (data.profile) {  // the profile's model and settings, on Strands
+    for (const name of ["engine", "provider", "base_url", "model", "context_window", "effort", "thinking", "max_tokens", "model_params"])
+      delete data[name];
+  } else if (!["claude-code", "codex"].includes(taskForm.engine.value) && taskParams() === null) {
     error.textContent = "The extra request parameters aren't a JSON object."; return;
   }
+  if (!data.profile) delete data.profile;
   delete data.mcp_other;
   const servers = mcpChoice(document.getElementById("task-mcp"));
   if (servers) data.mcp = servers;
@@ -1988,6 +2038,10 @@ async function taskDelegates() {
   try { found = await api("/api/settings/profiles"); } catch { box.classList.add("hidden"); return; }
   box.querySelector("[data-boxes]").replaceChildren(...checkboxes(found.profiles.map((p) => p.name), found.delegate_to));
   box.classList.toggle("hidden", !found.profiles.length);
+  // Or one to lead the task, in place of an engine and model.
+  taskForm.profile.replaceChildren(taskForm.profile.options[0], ...found.profiles.map((p) =>
+    el("option", { value: p.name }, `${p.name} (${[p.provider || "default provider", p.model_id].filter(Boolean).join(" ")})`)));
+  document.getElementById("task-profile-box").classList.toggle("hidden", !found.profiles.length);
 }
 
 const profileForm = document.getElementById("profile-form");
