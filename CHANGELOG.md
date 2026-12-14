@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.83.0 (2026-12-14)
+
+### Features
+
+- **orchestrator**: Run a task as a profile, and pick any reviewer for the review loop
+  ([#111](https://github.com/brianporeilly/burst-harness/pull/111),
+  [`332536b`](https://github.com/brianporeilly/burst-harness/commit/332536b15453bbede4a82abcb50ac60061717048))
+
+
 ## v0.82.0 (2026-12-10)
 
 ### Features
