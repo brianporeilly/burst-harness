@@ -868,6 +868,35 @@ def test_cloning_over_the_api(tmp_path, harness):
     assert client.get("/api/tasks/gone/clone").status_code == 400
 
 
+def test_a_profile_leads_a_task_on_strands_with_its_own_model(tmp_path, harness):
+    runner = _runner(tmp_path)
+    runner.base = replace(runner.base, provider="anthropic", agents={
+        "local": {"provider": "llamacpp", "base_url": "http://127.0.0.1:9", "model_id": "qwen", "use_for": "x"}})
+    for wrong, why in (({"profile": "nobody"}, "No profile named nobody"),
+                       ({"profile": "local", "engine": "claude-code"}, "leads on the Strands engine"),
+                       ({"profile": "local", "model": "claude-opus-5-5"}, "give it, or model, not both"),
+                       ({"profile": "local", "effort": "high"}, "give it, or effort, not both")):
+        with pytest.raises(TasksError, match=why):
+            runner.create({"repo": "me/proj", "prompt": "build it", "slug": "t", **wrong})
+    made = runner.create({"repo": "me/proj", "prompt": "build it", "slug": "t", "profile": "local", "engine": "",
+                          "model": "", "effort": ""})
+    assert made["engine"] == "strands" and made["profile"] == "local"
+    assert made["uses"] == {"provider": "llamacpp", "model": "qwen", "base_url": "http://127.0.0.1:9",
+                            "agent": "local"}
+    env = harness.started[0][1].env
+    assert env["HARNESS_AGENT"] == "local" and env["HARNESS_ROUTER"] == "" and "HARNESS_MODEL_ID" not in env
+    # The servers it waits for are the profile's alone, not the orchestrator's own model's.
+    assert runner._models(runner._read("t")) == {"http://127.0.0.1:9": "qwen"}
+    assert runner.clone_spec("t")["profile"] == "local"
+    harness.started[0][1].finish(0, state="pr", pr=PR1)
+    _settled(runner, "t", "pr")
+    runner.resume("t", "carry on", model="qwen-2")  # another model: the profile no longer leads
+    env = harness.started[1][1].env
+    assert env["HARNESS_MODEL_ID"] == "qwen-2" and env["HARNESS_PROVIDER"] == "llamacpp" and "HARNESS_AGENT" not in env
+    record = runner.task("t")
+    assert record["profile"] is None and (record["provider"], record["base_url"]) == ("llamacpp", "http://127.0.0.1:9")
+
+
 def test_continuing_on_another_model_is_the_tasks_model_from_then_on(tmp_path, harness):
     runner = _runner(tmp_path)
     runner.create({"repo": "me/proj", "prompt": "build it", "slug": "t", "engine": "claude-code",

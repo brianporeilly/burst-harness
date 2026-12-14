@@ -293,33 +293,14 @@ class TaskRunner:
                 raise TasksError(f"{err} (the orchestrator reads it with the token of the repo's forge, if it "
                                  "has one)") from err
         provider, base_url, model = (str(raw.get(key) or "").strip() for key in ("provider", "base_url", "model"))
-        try:
-            context_window = int(raw.get("context_window") or 0)
-            if context_window < 0:
-                raise ValueError
-            # Claude Code uses Anthropic, unless the provider is a plugin that gives it an endpoint of its own.
-            if engine == "claude-code" and models.provider_attr(provider or self.base.provider,
-                                                                 "target_endpoint") is None:
-                if provider not in ("", "anthropic"):
-                    raise SpecError("Claude Code always uses Anthropic (the orchestrator's Claude token or key): "
-                                    "leave the provider as it is, or use the Strands engine.")
-                provider = "anthropic"  # and not the orchestrator's other provider's URL or model
-            if engine == "codex":
-                if provider not in ("", "openai") or base_url:
-                    raise SpecError("Codex tasks use the Codex API endpoint.")
-                provider = "openai"
-            check_model(provider, base_url, model, task_providers())
-            settings = model_settings(raw)
-            if engine == "claude-code" and (others := sorted(set(settings) - {"effort"})):
-                raise SpecError(f"Claude Code takes effort alone of the model settings, not {', '.join(others)}.")
-            if engine == "codex":
-                if set(settings) - {"effort"}:
-                    raise SpecError("Codex takes effort as its only model setting.")
-                chosen = {"provider": provider, "base_url": "", "model_id": model, **settings}
-            else:
-                chosen = model_choice(self.base, provider, base_url, model, context_window, settings)
-        except ValueError as err:  # SpecError is one
-            raise TasksError(str(err) if isinstance(err, SpecError) else "The context window is a number of tokens.") from err
+        # Or a profile (Settings') to lead it, in place of a model of its own: the Strands engine on the profile's
+        # model and settings, and whoever the profile delegates to.
+        profile = str(raw.get("profile") or "").strip()
+        if profile:
+            engine, uses = self._lead_profile(raw, profile)
+            context_window, settings = 0, {}
+        else:
+            provider, context_window, settings, uses = self._own_model(raw, engine, provider, base_url, model)
         delegate_to = self._delegates(raw)
         mcp_chosen = self._mcp(raw, engine)
         egress_mode = str(raw.get("egress") or "").strip()
@@ -331,10 +312,7 @@ class TaskRunner:
         record = {
             "slug": slug, "repo": url, "prompt": prompt, "engine": engine, "model": model,
             "provider": provider, "base_url": base_url, "context_window": context_window, "settings": settings,
-            # What that comes to, the orchestrator's defaults filled in: for showing which model works on it.
-            "uses": {"provider": chosen.get("provider", self.base.provider),
-                     "model": models.model_name(replace(self.base, **chosen)),
-                     "base_url": chosen.get("base_url", self.base.base_url)},
+            "profile": profile or None, "uses": uses,
             "delegate_to": delegate_to, "mcp": mcp_chosen,
             # Its network: the orchestrator's unless it chose log, and hosts added to the allowlist for it alone.
             "egress": egress_mode or None, "allow": allow, "runner": on or None,
@@ -373,8 +351,8 @@ class TaskRunner:
         record = self._read(slug)
         spec: dict[str, Any] = {
             key: record.get(key) for key in (
-                "repo", "prompt", "engine", "provider", "base_url", "model", "delegate_to", "mcp", "egress", "allow",
-                "runner", "pool", "base_branch", "git_credential", "reviewer_credential")}
+                "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "delegate_to", "mcp", "egress",
+                "allow", "runner", "pool", "base_branch", "git_credential", "reviewer_credential")}
         spec["context_window"] = record.get("context_window") or 0
         spec.update(record.get("settings") or {})  # effort, thinking, max_tokens, model_params
         for key in ("draft", "auto_continue", "keep_conversation", "setup", "notify"):
@@ -493,6 +471,69 @@ class TaskRunner:
         self.dispatch()
         return _summary(self._read(slug))
 
+    def _own_model(self, raw: dict[str, Any], engine: str, provider: str, base_url: str,
+                   model: str) -> tuple[str, int, dict[str, Any], dict[str, str]]:
+        """A new task's own model, checked: its provider (as the engine has it), context window and settings, and
+        what that comes to, the orchestrator's defaults filled in (for showing which model works on it)."""
+        try:
+            context_window = int(raw.get("context_window") or 0)
+            if context_window < 0:
+                raise ValueError
+            # Claude Code uses Anthropic, unless the provider is a plugin that gives it an endpoint of its own.
+            if engine == "claude-code" and models.provider_attr(provider or self.base.provider,
+                                                                 "target_endpoint") is None:
+                if provider not in ("", "anthropic"):
+                    raise SpecError("Claude Code always uses Anthropic (the orchestrator's Claude token or key): "
+                                    "leave the provider as it is, or use the Strands engine.")
+                provider = "anthropic"  # and not the orchestrator's other provider's URL or model
+            if engine == "codex":
+                if provider not in ("", "openai") or base_url:
+                    raise SpecError("Codex tasks use the Codex API endpoint.")
+                provider = "openai"
+            check_model(provider, base_url, model, task_providers())
+            settings = model_settings(raw)
+            if engine == "claude-code" and (others := sorted(set(settings) - {"effort"})):
+                raise SpecError(f"Claude Code takes effort alone of the model settings, not {', '.join(others)}.")
+            if engine == "codex":
+                if set(settings) - {"effort"}:
+                    raise SpecError("Codex takes effort as its only model setting.")
+                chosen = {"provider": provider, "base_url": "", "model_id": model, **settings}
+            else:
+                chosen = model_choice(self.base, provider, base_url, model, context_window, settings)
+            uses = {"provider": chosen.get("provider", self.base.provider),
+                    "model": models.model_name(replace(self.base, **chosen)),
+                    "base_url": chosen.get("base_url", self.base.base_url)}
+        except ValueError as err:  # SpecError is one
+            raise TasksError(str(err) if isinstance(err, SpecError) else "The context window is a number of tokens.") from err
+        return provider, context_window, settings, uses
+
+    def _known_profiles(self) -> dict[str, dict[str, Any]]:
+        return self.profiles.profiles() if self.profiles is not None else dict(self.base.agents)
+
+    def _lead_profile(self, raw: dict[str, Any], name: str) -> tuple[str, dict[str, str]]:
+        """A new task led by a profile: its engine (Strands, the one a profile is a model for) and the model it
+        comes to, for showing. Refused with a model of the task's own, or another engine."""
+        if str(raw.get("engine") or "strands") != "strands":
+            raise TasksError("A profile leads on the Strands engine: leave the engine as Strands, or give a model "
+                             "rather than a profile.")
+        try:
+            given = [key for key in ("provider", "base_url", "model") if str(raw.get(key) or "").strip()]
+            given += ["context_window"] if int(raw.get("context_window") or 0) else []
+            given += sorted(model_settings(raw))
+        except (TypeError, ValueError) as err:
+            raise TasksError(str(err) if isinstance(err, SpecError) else "The context window is a number of tokens.") from err
+        if given:
+            raise TasksError(f"A profile brings its own model and settings: give it, or {', '.join(given)}, not both.")
+        known = self._known_profiles()
+        if name not in known:
+            raise TasksError(f"No profile named {name}.")
+        try:
+            cfg = agents.as_profile(replace(self.base, agents=known), name)
+        except agents.AgentsError as err:
+            raise TasksError(str(err)) from err
+        return "strands", {"provider": cfg.provider, "model": models.model_name(cfg), "base_url": cfg.base_url,
+                           "agent": name}
+
     def _reviewer(self, raw: dict[str, Any]) -> dict[str, str]:
         """Who reviews: {"profile": NAME}, or {"model": ID} (Claude Code; "" for its default), with Claude Code's
         `effort` (`claude --effort`) when given."""
@@ -507,7 +548,7 @@ class TaskRunner:
             raise TasksError(f"effort is one of {', '.join(EFFORTS)}.")
         if model and (len(model) > MODEL_CHARS or any(c.isspace() for c in model)):
             raise TasksError("model is a model's id, such as claude-sonnet-5-5.")
-        if profile and profile not in (self.profiles.profiles() if self.profiles is not None else self.base.agents):
+        if profile and profile not in self._known_profiles():
             raise TasksError(f"No profile named {profile}.")
         return {"profile": profile} if profile else {"model": model, **({"effort": effort} if effort else {})}
 
@@ -598,6 +639,10 @@ class TaskRunner:
             if record["state"] == "merged":
                 self._next_round(record)
             if model and model != record.get("model"):
+                if record.get("profile"):  # no longer led by the profile: its provider and server, on this model
+                    uses = record.get("uses") or {}
+                    record.update(provider=uses.get("provider") or "", base_url=uses.get("base_url") or "",
+                                  profile=None)
                 record.update(model=model, switched_model=model)
                 record.pop("uses", None)  # a profile a router chose: the model chosen now is what works on it
             if not fixing and record.get("auto_review"):
@@ -995,6 +1040,8 @@ class TaskRunner:
     def _chosen(self, record: dict[str, Any]) -> dict[str, Any]:
         if record.get("review"):  # the reviewer's model (--model), not the task's
             return {}
+        if record.get("profile"):  # led by a profile: --agent, its model and settings the profile's
+            return {"agent": record["profile"]}
         if record.get("engine") == "codex":
             return {"provider": "openai", "base_url": "", "model_id": record.get("model") or "",
                     **(record.get("settings") or {})}
@@ -1411,7 +1458,7 @@ def own_forge(cfg: HarnessConfig, repo: str, values: dict[str, str], git_credent
 
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in (
-        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
+        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
         "state", "pr", "pr_state", "rounds", "message", "restarts", "sandbox", "said", "server_wait", "egress",
         "allow", "runner", "pool", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
         "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1],

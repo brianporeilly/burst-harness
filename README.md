@@ -1278,6 +1278,12 @@ picks the delegates for new tasks; unset, they are the config file's
   A task keeps the names it was made with, so continuing it hands work to the
   same profiles (as they are defined by then). `POST /api/tasks` takes
   `delegate_to` as a list of names; `[]` is no one.
+- A profile can also lead a task in place of a model: the task form's
+  "Profile", or `profile` (a name) to `POST /api/tasks`. The task runs on the
+  Strands engine with the profile's model and settings (`--agent`), so it is
+  refused with an engine other than Strands or with a model or settings of
+  its own. Continuing it on another model drops the profile and keeps its
+  provider and server.
 - A burst is given the profiles and its task's delegates in its environment
   (`HARNESS_AGENTS`, as JSON, and `HARNESS_DELEGATE_TO`), so a burst run as a
   Job needs no config file of the orchestrator's.
