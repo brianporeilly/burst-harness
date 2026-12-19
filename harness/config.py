@@ -384,6 +384,9 @@ class HarnessConfig:
     cycle_window: int = 50
     cycle_ratio: float = 0.6
     cycle_stop: int = 3
+    # Under each `Tool #N` line in the log, what the call was and how it went (tool_log.py), cut at this many
+    # characters. 0: neither line.
+    tool_log_chars: int = 160
     # This many tool calls with nothing recorded (steering.py): the next tool result says to record. 0: never.
     record_nudge_calls: int = 40
     # A burst that ends after real work having recorded nothing is sent back once to record (steering.py).

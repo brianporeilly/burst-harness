@@ -105,7 +105,7 @@ from urllib.parse import urlencode, urlsplit
 
 from strands.types.tools import ToolContext
 
-from . import agent_sandbox, budget, loops, containers, codex_auth, credentials, cron, mcp, memory, metrics, models, plans, resources
+from . import agent_sandbox, budget, loops, containers, codex_auth, credentials, cron, mcp, memory, metrics, models, plans, resources, tool_log
 from .claude_code import REMOTE_DIR as REMOTE_ENV_DIR
 from .claude_code import ClaudeCodeEngine
 from .codex import API_URL as CODEX_API_URL
@@ -716,6 +716,7 @@ def _strands(ctx: HarnessContext, spec: JobSpec, *, has_scripts: bool) -> tuple[
     limits.watch(agent, cfg, lead=True)
     looping = loops.of(ctx)
     looping.watch(agent)
+    tool_log.watch(agent, cfg)
     try:
         call(agent, spec.prompt)
         for attempt in range(cfg.max_fixup_attempts):

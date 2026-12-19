@@ -42,9 +42,11 @@ def models_for(cfg: HarnessConfig) -> dict[str, str]:
     uses whatever it serves)."""
     try:
         names = agents.callable_profiles(cfg)
-        configs = ([cfg] if cfg.engine == "strands" else []) + [agents.as_profile(cfg, name) for name in names]
+        # The top-level model on strands, unless a profile leads (--agent) in its place.
+        configs = ([cfg] if cfg.engine == "strands" and not cfg.agent else []) \
+            + [agents.as_profile(cfg, name) for name in names]
     except (agents.AgentsError, KeyError):
-        configs = [cfg] if cfg.engine == "strands" else []  # the run reports a bad profile itself
+        configs = [cfg] if cfg.engine == "strands" and not cfg.agent else []  # the run reports a bad profile itself
     found: dict[str, str] = {}
     for each in configs:
         if each.provider == "llamacpp":

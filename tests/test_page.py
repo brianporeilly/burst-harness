@@ -109,10 +109,32 @@ def test_model_fields_are_suggested_from_the_provider_and_still_typed():
     no list of model ids is written into the page to go out of date."""
     text = PAGE.read_text()
     assert 'api("/api/models", { method: "POST"' in text and 'el("datalist"' in text
-    for field in ("taskForm.model", "taskForm.auto_review_model", "profileForm.model_id", "switchTo",
+    for field in ("taskForm.model", "profileForm.model_id", "switchTo",
                   'document.getElementById("fallback-model")'):
         assert f"suggestModels({field}" in text, field
     assert '"claude-sonnet-5-5", "claude-haiku-5-5"]' not in text
+
+
+def test_every_reviewer_choice_offers_the_profiles_and_the_loop_says_its_own():
+    """The new task form's review loop offered Claude's models alone, while a task's Review offered the profiles too;
+    and a task's loop checkbox said Opus whatever it was set to, and turned on with Opus always. All three are the
+    one choice now, a task's loop showing its own reviewer and fixes."""
+    text = PAGE.read_text()
+    assert '<select name="auto_review_by"></select>' in text
+    assert "reviewerChoice(taskForm.auto_review_by, spec.auto_review || LOOP_REVIEWER)" in text
+    assert 'reviewerChoice(el("select"), null)' in text  # the Review button's
+    toggle = text[text.index("function reviewLoopToggle(t)"):text.index("// Where a task's review loop stands.")]
+    assert "reviewerChoice(" in toggle and "on.max_cycles" in toggle and "Opus" not in toggle
+    assert "Review each PR (Opus" not in text
+
+
+def test_a_new_task_can_be_led_by_a_profile():
+    text = PAGE.read_text()
+    assert '<select name="profile"><option value="">' in text
+    fields = text[text.index("function taskModelFields()"):text.index("function taskModelFields()") + 800]
+    assert 'taskForm.engine.value = "strands"' in fields and "taskForm.engine.disabled = !!profile" in fields
+    submit = text[text.index("taskForm.onsubmit = async"):]
+    assert "if (data.profile) {" in submit
 
 
 def test_settings_refresh_leaves_a_codex_sign_in_on_screen():
