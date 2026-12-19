@@ -1207,6 +1207,11 @@ starting one again means the same thing. Credentials it can hand on come from
 the Settings tab, or else its own environment, as for the harness; the page
 shows which are there.
 
+**Output.** Each line of a task's or a job's output (`output.log`: the
+harness's lines, and Claude Code's or Codex's) starts with the time it arrived,
+`14:03:07`, with the date as well on a burst's first line and when the day
+changes. The `HARNESS_*` lines the orchestrator reads are left as printed.
+
 **Settings.** The Settings tab sets credentials in the page instead of the
 orchestrator's environment: a git token, `ANTHROPIC_API_KEY`,
 `CLAUDE_CODE_OAUTH_TOKEN`, your MCP servers' and jobs' keys, or any name that

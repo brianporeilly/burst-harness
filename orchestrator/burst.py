@@ -7,6 +7,12 @@ started this way whether it is a subprocess of the orchestrator or, on a
 cluster, a pod of its own (docs/burst-jobs.md), so its output is written one
 way.
 
+Each line in OUTPUT starts with the time it arrived (`14:03:07`, with the date
+too on a burst's first line and when the day changes), so a slow step shows up
+in the log. The harness's own lines for the orchestrator (`HARNESS_RESULT`,
+`HARNESS_SANDBOX`, `HARNESS_JOB`) are left as printed, for what reads them.
+stdout gets the output as printed: a pod's log has timestamps of its own.
+
 Signals: a SIGINT for the process group (Stop, or Ctrl-C) reaches the harness
 directly, so it is not passed on again; a second one would cut short the
 harness's cleanup. A SIGTERM, which is how Kubernetes stops a pod and which
@@ -27,11 +33,45 @@ import signal
 import subprocess
 import sys
 import urllib.request
+from datetime import datetime
 from typing import BinaryIO
 
 USAGE = "usage: python -m orchestrator.burst OUTPUT -- ARGV..."
 # Where a burst run as a Job fetches its credentials, and the token it trades for them.
 HANDOFF_URL_ENV, HANDOFF_TOKEN_ENV = "BURST_HANDOFF_URL", "BURST_HANDOFF_TOKEN"
+UNSTAMPED = b"HARNESS_"  # the harness's lines for the orchestrator, read by their start
+
+
+class Stamped:
+    """A file each line of which is written after the time it arrived; a part line goes out as it comes."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self.file, self.at_start, self.held, self.day = file, True, b"", ""
+
+    def write(self, chunk: bytes) -> None:
+        out = []
+        for piece in (self.held + chunk).splitlines(keepends=True):
+            self.held = b""
+            if self.at_start and not piece.endswith(b"\n") and UNSTAMPED.startswith(piece):
+                self.held = piece  # too little yet to tell whether it is a HARNESS_ line
+                break
+            if self.at_start and not piece.startswith(UNSTAMPED):
+                out.append(self._stamp())
+            out.append(piece)
+            self.at_start = piece.endswith(b"\n")
+        self.file.write(b"".join(out))
+
+    def close(self) -> None:
+        if self.held:
+            self.at_start, held, self.held = False, self.held, b""
+            self.file.write(self._stamp() + held)
+
+    def _stamp(self) -> bytes:
+        now = datetime.now()
+        day = now.strftime("%Y-%m-%d")
+        when = now.strftime("%H:%M:%S " if day == self.day else "%Y-%m-%d %H:%M:%S ")
+        self.day = day
+        return when.encode()
 
 
 def main(args: list[str]) -> int:
@@ -39,7 +79,8 @@ def main(args: list[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     output, command = args[0], args[2:]
-    with open(output, "ab", buffering=0) as log:
+    with open(output, "ab", buffering=0) as file:
+        log = Stamped(file)
         try:
             env = _environment(dict(os.environ))
         except (OSError, ValueError, KeyError) as err:
@@ -57,6 +98,7 @@ def main(args: list[str]) -> int:
         assert child.stdout is not None
         while chunk := os.read(child.stdout.fileno(), 65536):
             _copy(log, chunk)
+        log.close()
         code = child.wait()
     return code if code >= 0 else 128 - code  # killed by a signal: as a shell reports it
 
@@ -72,7 +114,7 @@ def _environment(env: dict[str, str]) -> dict[str, str]:
     return {**env, **{str(k): str(v) for k, v in values.items()}}
 
 
-def _copy(log: BinaryIO, chunk: bytes) -> None:
+def _copy(log: Stamped, chunk: bytes) -> None:
     log.write(chunk)
     try:
         sys.stdout.buffer.write(chunk)
