@@ -60,9 +60,9 @@ class ExecTarget(ABC):
         """Flags that reattach a later run to this same target."""
         return ""
 
-    def out_of_memory(self, since: float) -> str:
-        """Why the target's work was killed, if it ran out of memory after `since` (a time.time()): one
-        line naming its limit, or "" when it did not, or this kind of target cannot tell."""
+    def why_killed(self, since: float) -> str:
+        """Why the target's work was killed after `since` (a time.time()), if it ran out of memory or (a pod)
+        was evicted: one line saying so, or "" when it was not, or this kind of target cannot tell."""
         return ""
 
     @property
@@ -267,7 +267,7 @@ class DockerTarget(SubprocessTarget):
         path.write_bytes(proc.stdout)
         return f" Egress events: {path}{refused_summary(proc.stdout)}"
 
-    def out_of_memory(self, since: float) -> str:
+    def why_killed(self, since: float) -> str:
         proc = subprocess.run([self.binary, "inspect", "--format", "{{json .State}}|{{.HostConfig.Memory}}",
                                self.container], capture_output=True, text=True)
         state, _, memory = proc.stdout.strip().rpartition("|")
@@ -305,11 +305,7 @@ def oom_killed(pod: dict, container: str | None, since: float, where: str) -> st
         ended = state.get("terminated") or {}
         if ended.get("reason") != "OOMKilled":
             continue
-        try:
-            at = datetime.fromisoformat(str(ended.get("finishedAt", "")).replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            continue
-        if at < since:
+        if not _after(ended.get("finishedAt"), since):
             continue  # an earlier run's
         spec = next((c for c in pod.get("spec", {}).get("containers", []) if c.get("name") == status.get("name")), {})
         limit = spec.get("resources", {}).get("limits", {}).get("memory")
@@ -318,6 +314,37 @@ def oom_killed(pod: dict, container: str | None, since: float, where: str) -> st
                 "with what was running in it. Use less at once (fewer build jobs, one build at a time), or "
                 "give the sandbox more memory.")
     return ""
+
+
+def evicted(pod: dict, since: float, where: str) -> str:
+    """A line saying the kubelet evicted `pod` (its node ran short of memory or disk) after `since`; "" if not."""
+    status = pod.get("status") or {}
+    if status.get("reason") != "Evicted":
+        return ""
+    # When: the end of its container, or the pod's own Ready condition turning false.
+    times = [((s.get("state") or {}).get("terminated") or {}).get("finishedAt")
+             for s in status.get("containerStatuses") or []]
+    times += [c.get("lastTransitionTime") for c in status.get("conditions") or [] if c.get("type") == "Ready"]
+    if any(times) and not any(_after(at, since) for at in times):
+        return ""  # an earlier run's
+    return _evicted(where, str(status.get("message") or ""))
+
+
+def _evicted(where: str, message: str) -> str:
+    said = f"{where} was evicted, with what was running in it"
+    said += f": {message.rstrip()}" if message.strip() else "."
+    if "memory" in message:
+        said += (" The node ran short of memory, and a pod using more than it requests is the first to go: give "
+                 "the sandbox a memory request nearer what its builds use, or use less at once (fewer build jobs).")
+    return said
+
+
+def _after(at: object, since: float) -> bool:
+    """Whether `at`, a Kubernetes time (2026-12-20T03:52:42Z), is at or after `since` (a time.time())."""
+    try:
+        return datetime.fromisoformat(str(at or "").replace("Z", "+00:00")).timestamp() >= since
+    except ValueError:
+        return False
 
 
 def refused_summary(events: bytes, limit: int = 8) -> str:
@@ -368,14 +395,26 @@ class KubectlTarget(SubprocessTarget):
         # `--` ends kubectl's flag parsing so the command is never read as flags.
         return [*argv, "--"]
 
-    def out_of_memory(self, since: float) -> str:
-        proc = subprocess.run([*self.kubectl_base(), "get", "pod", self.pod, "-o", "json"],
-                              capture_output=True, text=True)
+    def why_killed(self, since: float) -> str:
+        pod = self._json("get", "pod", self.pod, "-o", "json")
+        if why := oom_killed(pod, self.container, since, self.describe()) or evicted(pod, since, self.describe()):
+            return why
+        # An evicted pod can be gone already (its sandbox's controller replaces it); its event stays a while.
+        found = self._json("get", "events", "--field-selector",
+                           f"involvedObject.kind=Pod,involvedObject.name={self.pod},reason=Evicted", "-o", "json")
+        for event in found.get("items") or []:
+            at = event.get("lastTimestamp") or event.get("eventTime") or ""
+            if _after(at, since):
+                return _evicted(self.describe(), str(event.get("message") or ""))
+        return ""
+
+    def _json(self, *args: str) -> dict:
+        proc = subprocess.run([*self.kubectl_base(), *args], capture_output=True, text=True)
         try:
-            pod = json.loads(proc.stdout) if proc.returncode == 0 else {}
+            found = json.loads(proc.stdout) if proc.returncode == 0 else {}
         except ValueError:
-            return ""
-        return oom_killed(pod, self.container, since, self.describe())
+            return {}
+        return found if isinstance(found, dict) else {}
 
     def describe(self) -> str:
         where = self.pod + (f"/{self.container}" if self.container else "")
