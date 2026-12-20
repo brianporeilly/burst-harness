@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.84.0 (2026-12-20)
+
+### Features
+
+- **orchestrator**: Start each line of a burst's output with the time it arrived
+  ([#112](https://github.com/brianporeilly/burst-harness/pull/112),
+  [`66d7cd7`](https://github.com/brianporeilly/burst-harness/commit/66d7cd72a97ebaa2cfbce4a9060016ac6c6de7bd))
+
+
 ## v0.83.0 (2026-12-14)
 
 ### Features
