@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.85.0 (2026-12-21)
+
+### Features
+
+- **images**: A sandbox with Flutter (burst-harness-sandbox-flutter)
+  ([#114](https://github.com/brianporeilly/burst-harness/pull/114),
+  [`f644597`](https://github.com/brianporeilly/burst-harness/commit/f644597d444958d0270e16375285fc0fe0f7cf2b))
+
+
 ## v0.84.1 (2026-12-21)
 
 ### Bug Fixes
