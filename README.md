@@ -586,6 +586,30 @@ image links Rust with mold, set in `/.cargo/config.toml` outside the repo (a Bev
 relink measured about a quarter faster); the agent is told so, and not to add a
 linker setting to the repo for it.
 
+**Flutter and Android.** The Flutter sandbox (`burst-harness-sandbox-flutter`,
+amd64 only) has the Flutter SDK, with its Android engine artifacts, and a JDK 21
+for Gradle. It doesn't have the Android SDK, because that SDK's license doesn't
+allow handing it on in an image. `android-sdk-install` fetches the command-line
+tools (pinned and checked) and the packages that version of Flutter builds with
+into `$ANDROID_HOME`, accepting the SDK's licenses as it goes. When the packages
+are already there it returns at once, and two sandboxes sharing them take turns.
+In a sandbox with Flutter and the installer, the agent is told to run it before
+an Android build, and that iOS builds can't run there. Gradle runs on Java,
+which ignores `HTTPS_PROXY`, so `burst-sandbox-init` writes the proxy into
+`$GRADLE_USER_HOME/gradle.properties` wherever there is a `java`. For a pool,
+point `ANDROID_HOME`, `PUB_CACHE` and `GRADLE_USER_HOME` at its cache volume in
+the template, so the SDK and each app's packages are downloaded once per pool.
+An Android build reaches these hosts:
+- `dl.google.com`: the SDK, and Google's Maven repository.
+- `repo.maven.apache.org`, `plugins.gradle.org`, `plugins-artifacts.gradle.org`
+  and `services.gradle.org`: Gradle, its plugins and Maven Central. Gradle's
+  own download is served from `*.githubusercontent.com`, which is already
+  allowed.
+- `pub.dev` and `storage.googleapis.com`: Dart packages and Flutter's engine
+  jars.
+
+Allow them for the pool's tasks or the task.
+
 **Screenshots.** The sandbox image has two tools for seeing what a program
 draws. `web-shot` loads a page, or serves a built web app's directory, in headless
 Chromium (WebGL on SwiftShader) and prints WebGL2's renderer, the console and
@@ -2366,13 +2390,14 @@ place. Anything a provider cannot accept is logged, not silently dropped.
 
 ## Containers
 
-Four images, all published to GHCR by `.github/workflows/images.yml`:
+Five images, all published to GHCR by `.github/workflows/images.yml`:
 
 | Image | Built from | Role |
 |---|---|---|
 | `burst-harness` | `Dockerfile` | The driver: harness, `git`, `gh`, `kubectl`. |
 | `burst-harness-sandbox` | `images/sandbox/Containerfile` | What a SandboxTemplate runs. |
 | `burst-harness-sandbox-dotnet` | `images/sandbox/Containerfile`, target `dotnet` | The sandbox with the .NET 8 and 10 SDKs and Godot's .NET build (`godot`), for C# and Godot projects. Give it a pool of its own (`task_pools`), or `--image` on podman. |
+| `burst-harness-sandbox-flutter` | `images/sandbox/Containerfile`, target `flutter` | The sandbox with the Flutter SDK and a JDK 21, for Flutter apps; `android-sdk-install` adds the Android SDK (see "Flutter and Android"). amd64 only. Give it a pool of its own (`task_pools`), or `--image` on podman. |
 | `burst-harness-gateway` | `gateway/Containerfile` | The egress gateway: a sidecar per sandbox on podman, or one shared by a namespace's sandboxes in a cluster (`EGRESS_CONTROL`; see the top of `gateway/burst_gateway.py`). Standalone: nothing from the harness. |
 
 Each is tagged `sha-<commit>` and `main` on every merge to main, and `X.Y.Z` on

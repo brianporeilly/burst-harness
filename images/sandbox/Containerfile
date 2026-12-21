@@ -225,5 +225,52 @@ RUN cd /tmp/godot-check && NUGET_PACKAGES=/tmp/nuget dotnet build -nologo -v q \
  && rm -rf /tmp/godot-check /tmp/nuget /tmp/headless.log /tmp/window.log \
       /home/agent/.local /home/agent/.cache /home/agent/.config /home/agent/.dotnet /home/agent/.nuget
 
+# The sandbox with Flutter (burst-harness-sandbox-flutter, `--target flutter`),
+# for Flutter apps and their Android builds: the Flutter SDK with its Android
+# engine artifacts, and JDK 21 for Gradle: Eclipse Temurin's, pinned and
+# checked, since Fedora 44 has Java 25 and later, and Gradle 8.14 (this
+# Flutter's new apps use it) runs on Java up to 24. Not the Android SDK: its license does not
+# allow handing it on in an image. android-sdk-install fetches the packages this
+# Flutter builds with into $ANDROID_HOME the first time they are needed (from
+# dl.google.com). ANDROID_HOME, PUB_CACHE and GRADLE_USER_HOME on a pool's cache
+# volume make that, and the downloads of each app's Dart and Gradle packages,
+# once per pool. Gradle is given the proxy by burst-sandbox-init. amd64 only:
+# Flutter's Linux SDK and the Android build tools are made for x86_64 alone. No
+# iOS: that takes a Mac.
+# The check: analytics are off, and a new app's code analyzes and its widget
+# test passes.
+FROM sandbox AS flutter
+USER root
+RUN dnf -y install --setopt=install_weak_deps=False xz zip util-linux-core \
+ && dnf clean all \
+ && flock --version > /dev/null \
+ && install -d -o 1000 -g 1000 /opt/flutter /opt/android-sdk
+ARG TEMURIN_VERSION=21.0.13.1+2
+ARG TEMURIN_SHA256=bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+RUN curl -fsSLo /tmp/jdk.tar.gz \
+      "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-$(echo "$TEMURIN_VERSION" | sed 's/+/%2B/')/OpenJDK21U-jdk_x64_linux_hotspot_$(echo "$TEMURIN_VERSION" | tr + _).tar.gz" \
+ && echo "$TEMURIN_SHA256  /tmp/jdk.tar.gz" | sha256sum -c - \
+ && mkdir /opt/jdk && tar xzf /tmp/jdk.tar.gz -C /opt/jdk --strip-components=1 && rm /tmp/jdk.tar.gz \
+ && /opt/jdk/bin/java -version 2>&1 | grep -q 'version "21\.'
+ENV JAVA_HOME=/opt/jdk \
+    ANDROID_HOME=/opt/android-sdk \
+    PATH=/opt/flutter/bin:/opt/jdk/bin:$PATH \
+    FLUTTER_SUPPRESS_ANALYTICS=true
+COPY android-sdk-install /usr/local/bin/android-sdk-install
+ARG FLUTTER_VERSION=3.38.5
+ARG FLUTTER_SHA256=a264940cfc431c1778f34f7413fa6ab71443ad52c71f38c50b0284397a4039b0
+USER 1000
+RUN curl -fsSLo /tmp/flutter.tar.xz \
+      "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" \
+ && echo "$FLUTTER_SHA256  /tmp/flutter.tar.xz" | sha256sum -c - \
+ && tar xJf /tmp/flutter.tar.xz -C /opt && rm /tmp/flutter.tar.xz \
+ && flutter --disable-analytics && dart --disable-analytics \
+ && flutter precache --android --no-ios --no-web --no-linux --no-windows --no-macos --no-fuchsia \
+ && flutter --version | grep -q "^Flutter ${FLUTTER_VERSION} " \
+ && flutter config | grep -q 'Analytics reporting is currently disabled' \
+ && cd /tmp && flutter create --platforms android flutter_check > /dev/null && cd flutter_check \
+ && flutter analyze && flutter test \
+ && cd / && rm -rf /tmp/flutter_check /home/agent/.pub-cache /home/agent/.cache
+
 # Built with no --target: the plain sandbox, as before.
 FROM sandbox

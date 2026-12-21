@@ -1,0 +1,80 @@
+#!/bin/sh
+# android-sdk-install: install the Android SDK packages that the image's
+# Flutter builds an app with into $ANDROID_HOME, the first time they are
+# needed. In the Flutter sandbox (burst-harness-sandbox-flutter).
+#
+#   android-sdk-install [PACKAGE...]
+#
+# The Android SDK is not in the image: its license does not allow handing it on.
+# So this script fetches it from dl.google.com: first the command-line tools
+# (pinned and checked), then, with their sdkmanager, the packages below and any
+# named on the command line (sdkmanager's names: "build-tools;36.0.0"). Running
+# it accepts the Android SDK's licenses for whoever runs it. Point ANDROID_HOME
+# at a pool's cache volume and this happens once for the pool. Later runs find
+# the packages there and return at once.
+#
+# Two sandboxes sharing the volume take turns: a lock in $ANDROID_HOME.
+# sdkmanager is Java, which ignores HTTPS_PROXY, so the proxy is passed to it
+# from there.
+set -eu
+
+# What Flutter 3.38.5 builds with: its compileSdk (36) and NDK (FlutterExtension.kt), the build tools and CMake
+# Android Gradle Plugin 8.11.1 (its new apps' AGP) defaults to (AGP would fetch the CMake itself on an APK's
+# first build, unpinned), and adb. Change them with the image's FLUTTER_VERSION.
+PACKAGES="platform-tools platforms;android-36 build-tools;35.0.0 ndk;28.2.13676358 cmake;3.22.1"
+CMDLINE_TOOLS=17093898  # cmdline-tools;24.0
+CMDLINE_TOOLS_SHA256=c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
+
+sdk=${ANDROID_HOME:?"ANDROID_HOME is not set: the directory to install the Android SDK in"}
+sdkmanager=$sdk/cmdline-tools/latest/bin/sdkmanager
+wanted="$PACKAGES $*"
+
+# A package is installed when its directory (its name, ";" for "/") has sdkmanager's package.xml.
+missing() {
+  for package in $wanted; do
+    [ -f "$sdk/$(printf '%s' "$package" | tr ';' /)/package.xml" ] || return 0
+  done
+  [ ! -x "$sdkmanager" ]
+}
+
+missing || exit 0
+mkdir -p "$sdk"
+exec 9>"$sdk/.android-sdk-install.lock"
+if ! flock -n 9; then
+  echo "android-sdk-install: another sandbox is installing into $sdk; waiting for it." >&2
+  flock 9
+fi
+missing || exit 0
+
+proxy=
+case ${HTTPS_PROXY:-${https_proxy:-}} in
+  http://*)
+    address=${HTTPS_PROXY:-$https_proxy}
+    address=${address#http://}
+    address=${address%%/*}
+    proxy="--proxy=http --proxy_host=${address%:*} --proxy_port=${address##*:}"
+    ;;
+esac
+
+if [ ! -x "$sdkmanager" ]; then
+  echo "android-sdk-install: fetching the Android command-line tools into $sdk." >&2
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  curl -fsSLo "$work/tools.zip" \
+    "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS}_latest.zip"
+  echo "$CMDLINE_TOOLS_SHA256  $work/tools.zip" | sha256sum -c - >/dev/null
+  unzip -q "$work/tools.zip" -d "$work"
+  mkdir -p "$sdk/cmdline-tools"
+  rm -rf "$sdk/cmdline-tools/latest"
+  mv "$work/cmdline-tools" "$sdk/cmdline-tools/latest"
+fi
+
+echo "android-sdk-install: installing $wanted into $sdk." >&2
+# shellcheck disable=SC2086 -- the proxy flags and the packages are words
+yes | "$sdkmanager" --sdk_root="$sdk" $proxy --licenses >/dev/null
+# shellcheck disable=SC2086
+"$sdkmanager" --sdk_root="$sdk" $proxy --install $wanted
+if missing; then
+  echo "android-sdk-install: sdkmanager finished, but not everything is in $sdk: $wanted" >&2
+  exit 1
+fi

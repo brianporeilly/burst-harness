@@ -89,9 +89,10 @@ End every session in exactly one terminal state:
 Never leave uncommitted changes behind. If you are unsure which state applies, use pause_for_review."""
 
 def _limits(target: Any, sees: bool = False) -> str:
-    """The sandbox's memory limit, its build cache, its toolchain and its screenshot tools, for the prompt
+    """The sandbox's memory limit, its build cache, its toolchain, Flutter's Android SDK and its screenshot tools, for the prompt
     (resources.py): paragraphs, or "". `sees`: the agent has view_image."""
     lines = [line for line in (resources.note(target), resources.cache_note(target), resources.toolchain_note(target),
+                               resources.android_note(target),
                                resources.shots_note(target, see="view_image" if sees else "")) if line]
     return "".join(f"\n\n{line}" for line in lines)
 

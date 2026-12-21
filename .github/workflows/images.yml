@@ -29,8 +29,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [burst-harness, burst-harness-sandbox, burst-harness-sandbox-dotnet, burst-harness-gateway]
+        image: [burst-harness, burst-harness-sandbox, burst-harness-sandbox-dotnet, burst-harness-sandbox-flutter,
+                burst-harness-gateway]
         platform: [linux/amd64, linux/arm64]
+        # Flutter's Linux SDK and the Android build tools are made for x86_64 alone.
+        exclude:
+          - image: burst-harness-sandbox-flutter
+            platform: linux/arm64
         include:
           - image: burst-harness
             context: .
@@ -44,6 +49,11 @@ jobs:
             context: images/sandbox
             file: images/sandbox/Containerfile
             target: dotnet
+          # The sandbox with Flutter: amd64 only (see exclude).
+          - image: burst-harness-sandbox-flutter
+            context: images/sandbox
+            file: images/sandbox/Containerfile
+            target: flutter
           - image: burst-harness-gateway
             context: gateway
             file: gateway/Containerfile
@@ -82,7 +92,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: REVISION=${{ steps.rev.outputs.sha }}
           outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          # The dotnet sandbox starts from the sandbox's layers: its cache too.
+          # The dotnet and flutter sandboxes start from the sandbox's layers: its cache too.
           cache-from: |
             type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
             type=gha,scope=burst-harness-sandbox-${{ matrix.arch }}
@@ -111,7 +121,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [burst-harness, burst-harness-sandbox, burst-harness-sandbox-dotnet, burst-harness-gateway]
+        image: [burst-harness, burst-harness-sandbox, burst-harness-sandbox-dotnet, burst-harness-sandbox-flutter,
+                burst-harness-gateway]
     steps:
       - uses: actions/download-artifact@v4
         with:
