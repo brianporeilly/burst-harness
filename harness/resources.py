@@ -87,6 +87,39 @@ def toolchain_note(target: Any) -> str:
     return _toolchains[where]
 
 
+# Flutter without the Android SDK (the Flutter sandbox image's): android-sdk-install puts it in $ANDROID_HOME.
+ANDROID_PROBE = ('command -v android-sdk-install >/dev/null 2>&1 && command -v flutter >/dev/null 2>&1 && '
+                 'echo "ANDROID_HOME $ANDROID_HOME" && '
+                 'sed -n \'s/.*"frameworkVersion": *"\\([^"]*\\)".*/FLUTTER \\1/p\' '
+                 '"$(dirname "$(command -v flutter)")/cache/flutter.version.json"')
+ANDROID_NOTE = ("Flutter {version} is here, with a JDK, but not the Android SDK: its license keeps it out of the image. "
+                "Before an Android build (flutter build apk, flutter run, flutter doctor), run `android-sdk-install`: "
+                "it installs the packages this Flutter builds with into {home}, which outlasts this sandbox when it is "
+                "on the cache volume, and returns at once when they are already there. It downloads from "
+                "dl.google.com; if that is refused, record it as a blocker rather than installing the SDK some other "
+                "way. There is no Xcode here: iOS builds and checks can't run, so record them as not run.")
+_android: dict[str, str] = {}
+
+
+def android_note(target: Any) -> str:
+    """The line for the agent's instructions when the sandbox has Flutter and android-sdk-install, or ""."""
+    if isinstance(target, LocalTarget) or not hasattr(target, "run_shell"):
+        return ""
+    where = target.describe()
+    if where not in _android:
+        try:
+            found = target.run_shell(ANDROID_PROBE, check=False, cwd="/")
+            lines = found.stdout.splitlines() if found.returncode == 0 else []
+        except Exception:  # noqa: BLE001 -- a note the agent goes without, never a failed run
+            lines = []
+        said = dict(line.strip().partition(" ")[::2] for line in lines if line.strip())
+        home = said.get("ANDROID_HOME", "").strip()
+        _android[where] = ANDROID_NOTE.format(version=said.get("FLUTTER", "").strip() or "(its version unread)",
+                                              home=f"$ANDROID_HOME ({home})" if home else "$ANDROID_HOME") \
+            if "ANDROID_HOME" in said else ""
+    return _android[where]
+
+
 SHOTS_PROBE = "command -v web-shot >/dev/null 2>&1 && command -v window-shot >/dev/null 2>&1 && echo SHOTS"
 SHOTS_NOTE = ("To see what a program draws, this sandbox has screenshot tools. `web-shot` loads a page, or serves a built "
               "web app's directory (dist/), in headless Chromium, saves a screenshot and prints whether WebGL2 works, "

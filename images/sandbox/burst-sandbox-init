@@ -39,6 +39,39 @@ if [ -n "${BURST_GATEWAY_CA:-}" ]; then
   fi
 fi
 
+# Gradle runs on Java, which ignores HTTPS_PROXY, and a sandbox's only way out
+# is its proxy. So where there is a java, the proxy is given to Gradle as
+# system properties in $GRADLE_USER_HOME/gradle.properties (default
+# ~/.gradle), and the file's other lines are kept. The proxy is an address
+# rather than a name (a sandbox has no DNS), and the same for every sandbox of
+# a pool, so the result is the same when the file is on a shared cache volume.
+proxy=${HTTPS_PROXY:-${https_proxy:-}}
+case $proxy in
+  http://*:*)
+    if command -v java > /dev/null 2>&1; then
+      address=${proxy#http://}
+      address=${address%%/*}
+      host=${address%:*} port=${address##*:}
+      exempt=$(printf '%s' "${NO_PROXY:-${no_proxy:-}}" | tr ',' '|')
+      gradle_home=${GRADLE_USER_HOME:-$HOME/.gradle}
+      properties=$gradle_home/gradle.properties
+      if mkdir -p "$gradle_home" 2>/dev/null; then
+        {
+          [ -f "$properties" ] && grep -Ev '^systemProp\.(https?\.proxyHost|https?\.proxyPort|http\.nonProxyHosts)=' "$properties" || true
+          for scheme in http https; do
+            printf 'systemProp.%s.proxyHost=%s\nsystemProp.%s.proxyPort=%s\n' "$scheme" "$host" "$scheme" "$port"
+          done
+          # Java has one list for both schemes: http.nonProxyHosts.
+          [ -z "$exempt" ] || printf 'systemProp.http.nonProxyHosts=%s\n' "$exempt"
+        } > "$properties.new.$$"
+        mv "$properties.new.$$" "$properties"
+      else
+        echo "burst-sandbox-init: $gradle_home is not writable; Gradle is not given the proxy." >&2
+      fi
+    fi
+    ;;
+esac
+
 defaults=/etc/burst-harness/claude
 user_dir=${BURST_CLAUDE_CONFIG_DIR:-/config/claude}
 cli_claude_json=

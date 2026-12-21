@@ -160,3 +160,29 @@ def test_the_screenshot_tools_are_told_with_how_to_look_at_them(tmp_path, monkey
 
     assert resources.shots_note(Sandbox("", where="an older image"), see="Read") == ""
     assert resources.shots_note(LocalTarget(repo="/tmp"), see="Read") == ""
+
+
+def test_flutter_without_the_android_sdk_is_told_how_to_get_it(tmp_path, monkeypatch):
+    from harness import agent
+    from harness.claude_code import ClaudeCodeEngine
+    from harness.config import HarnessConfig
+    from harness.context import HarnessContext
+
+    monkeypatch.setattr(resources, "_android", {})
+    monkeypatch.setattr(resources, "_seen", {})
+    monkeypatch.setattr(resources, "_shots", {})
+    sandbox = Sandbox("ANDROID_HOME /cache/android-sdk\nFLUTTER 3.38.5\n")
+    line = resources.android_note(sandbox)
+    assert line.startswith("Flutter 3.38.5 is here, with a JDK, but not the Android SDK")
+    assert "run `android-sdk-install`" in line and "$ANDROID_HOME (/cache/android-sdk)" in line
+    assert "record it as a blocker" in line and "iOS builds and checks can't run" in line
+    assert resources.android_note(sandbox) == line and sandbox.asked == 1  # once per sandbox
+    assert line in agent._limits(sandbox)
+    ctx = HarnessContext(target=LocalTarget(repo=str(tmp_path)), cfg=HarnessConfig(), slug="t", branch="b",
+                         state_key="k")
+    engine = ClaudeCodeEngine(ctx)
+    engine.target = sandbox
+    assert line in engine.rules()
+
+    assert resources.android_note(Sandbox("", where="no flutter here")) == ""
+    assert resources.android_note(LocalTarget(repo="/tmp")) == ""
