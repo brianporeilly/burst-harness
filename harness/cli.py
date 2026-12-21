@@ -530,12 +530,12 @@ def _cut(value: object, limit: int = SAID_LIMIT) -> Any:
 
 
 def _killed(ctx: HarnessContext, since: float) -> None:
-    """A run that ended short of a terminal state: say so if its target ran out of memory, before it is
-    released, and pass it on as the reason (HARNESS_RESULT's `said`)."""
+    """A run that ended short of a terminal state: say so if its target ran out of memory or was evicted,
+    before it is released, and pass it on as the reason (HARNESS_RESULT's `said`)."""
     if ctx.terminal or ctx.waiting:
         return
     try:
-        why = ctx.target.out_of_memory(since)
+        why = ctx.target.why_killed(since)
     except Exception:  # noqa: BLE001 -- only an explanation; the run's end is what it is either way
         return
     if why:
