@@ -4,6 +4,7 @@ is CI's; this checks they agree, and runs the scripts the images carry."""
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -86,14 +87,23 @@ def test_the_android_sdk_installer_needs_android_home(tmp_path):
     assert ran.returncode != 0 and "ANDROID_HOME is not set" in ran.stderr
 
 
+# What burst-sandbox-init runs, linked into a PATH of its own: a machine's own java (CI's has one) stays off it.
+INIT_TOOLS = ("cat", "chmod", "cp", "dirname", "grep", "jq", "mkdir", "mktemp", "mv", "rm", "tr")
+
+
 def _init(tmp_path, **env):
-    """Runs burst-sandbox-init with no Claude config layers, a java on PATH when asked, and `env`."""
+    """Runs burst-sandbox-init with no Claude config layers, a java on PATH only when _java put one there, and
+    `env`."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    base = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path / "home"),
+    for tool in INIT_TOOLS:
+        found = shutil.which(tool)
+        if found and not (bin_dir / tool).exists():
+            (bin_dir / tool).symlink_to(found)
+    base = {"PATH": str(bin_dir), "HOME": str(tmp_path / "home"),
             "BURST_CLAUDE_CONFIG_DIR": str(tmp_path / "none")}
     (tmp_path / "home").mkdir(exist_ok=True)
-    return subprocess.run(["sh", str(SANDBOX / "burst-sandbox-init")], env=base | env, capture_output=True,
+    return subprocess.run([shutil.which("sh"), str(SANDBOX / "burst-sandbox-init")], env=base | env, capture_output=True,
                           text=True, check=False)
 
 
