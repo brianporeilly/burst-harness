@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.84.1 (2026-12-21)
+
+### Bug Fixes
+
+- **tasks**: Say when a burst's sandbox was evicted, not just that claude exited 137
+  ([#113](https://github.com/brianporeilly/burst-harness/pull/113),
+  [`75c8b1d`](https://github.com/brianporeilly/burst-harness/commit/75c8b1d1a0d09098d0d3ad8d9c047adbae224cce))
+
+
 ## v0.84.0 (2026-12-20)
 
 ### Features
