@@ -1620,11 +1620,16 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
     (`harness/cache_prune.py`, run by the sandbox's `python3`): a crate's
     output built more than `build_cache_days` days ago (3) goes once the
     crate has been built since under another hash; then, over
-    `build_cache_max_gb` (30), what was built longest ago goes; and another
-    repo's directory nothing was built in for 30 days goes whole. Output a
-    build still wanted is built again, never broken. A directory is pruned
-    with cargo's locks held, and one being built is left for the next burst.
-    Either setting at 0 turns pruning off.
+    `build_cache_max_gb` (30), what was built longest ago goes; another
+    repo's directory nothing was built in for 30 days goes whole; and over
+    `build_cache_total_gb` (150) for every repo together, what was built
+    longest ago in any of them goes (keep it below the volume's size). Both of
+    cargo's layouts are pruned: the old `deps/` and `.fingerprint/`, and the
+    `build/<crate>/<hash>/` cargo 1.100 writes, with each crate's
+    `incremental/` directories. Output a build still wanted is built again,
+    never broken. A directory is pruned with cargo's locks held, and one being
+    built is left for the next burst. `build_cache_days` or
+    `build_cache_max_gb` at 0 turns pruning off.
 - On a cluster, `--bursts job` (`ORCHESTRATOR_BURSTS=job`) runs each burst,
   and each job's run (scheduled or not), as a Kubernetes Job of its own
   instead of a subprocess (docs/burst-jobs.md). It has its own memory, and it
