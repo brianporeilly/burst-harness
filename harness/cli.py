@@ -385,7 +385,8 @@ def _build_cache(target: Any, root: str, key: str, cfg: HarnessConfig | None = N
 
 def _prune_cache(target: Any, root: str, key: str, cfg: HarnessConfig) -> None:
     """Prune the build cache in the sandbox, with its python3 (cache_prune.py says how); without one, not."""
-    args = " ".join(shlex.quote(str(arg)) for arg in (root, key, cfg.build_cache_days, cfg.build_cache_max_gb))
+    args = " ".join(shlex.quote(str(arg)) for arg in (root, key, cfg.build_cache_days, cfg.build_cache_max_gb,
+                                                         cfg.build_cache_total_gb))
     pruned = target.run_shell(f"command -v python3 >/dev/null || exit 0; python3 - {args}", check=False, cwd="/",
                               stdin=Path(cache_prune.__file__).read_text())
     if pruned.stdout.strip():

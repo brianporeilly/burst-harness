@@ -106,9 +106,82 @@ def test_each_burst_prunes_unless_turned_off():
     target = Target()
     assert cli._build_cache(target, "/cache", "k", cfg)[1] == ("CARGO_TARGET_DIR", "/cache/target/k")
     (command, script), = target.ran[1:]
-    assert command == "command -v python3 >/dev/null || exit 0; python3 - /cache k 3 30"
+    assert command == "command -v python3 >/dev/null || exit 0; python3 - /cache k 3 30 150"
     assert script == Path(cache_prune.__file__).read_text()
 
     target = Target()
     cli._build_cache(target, "/cache", "k", replace(cfg, build_cache_days=0))
     assert len(target.ran) == 1  # the directories made, nothing pruned
+
+
+def _new_unit(profile: Path, name: str, hash_: str, age_days: float, target: str = "", size: int = 10) -> Path:
+    """A unit in cargo 1.100's build-dir layout: build/NAME/HASH/, its fingerprint/ and out/ (SIZE bytes of it in its
+    .rlib), built AGE_DAYS ago."""
+    unit = profile / "build" / name / hash_
+    fingerprint, out = unit / "fingerprint", unit / "out"
+    fingerprint.mkdir(parents=True)
+    out.mkdir()
+    target = target or f"lib-{name}"
+    paths = [fingerprint / f"{target}.json", fingerprint / "invoked.timestamp", out / f"lib{name}-{hash_}.rlib"]
+    for path in paths:
+        path.write_bytes(b"x" * (size if path.suffix == ".rlib" else 10))
+    for path in [*paths, fingerprint, out, unit]:
+        os.utime(path, (NOW - age_days * DAY,) * 2)
+    return unit
+
+
+def test_the_new_layout_loses_old_builds_of_the_same_target(tmp_path):
+    debug = _repo(tmp_path)
+    old_game = _new_unit(debug, "game", H1, 10)
+    new_game = _new_unit(debug, "game", H2, 0.1)
+    # the same crate's build script, last run long ago: another target, so not superseded by the library
+    script = _new_unit(debug, "game", H3, 20, target="build-script-build-script-build")
+    old_test = _new_unit(debug, "game", "4" * 16, 10, target="test-integration-test-replay")
+    _new_unit(debug, "game", "5" * 16, 0, target="test-integration-test-replay")
+    cache_prune.main(str(tmp_path), "github.com_me_proj", 3, 30, now=NOW)
+    assert not old_game.exists() and not old_test.exists()
+    assert new_game.exists() and script.exists()
+
+
+def test_the_new_layout_is_kept_under_its_cap_and_incremental_counts(tmp_path, monkeypatch):
+    debug = _repo(tmp_path)
+    oldest = _new_unit(debug, "bevy", H1, 2, size=1 << 20)
+    newest = _new_unit(debug, "game", H1, 0, size=1 << 20)
+    incremental = debug / "incremental" / "game-1yr9wzdatw5kl"
+    incremental.mkdir(parents=True)
+    (incremental / "s-x.bin").write_bytes(b"x" * (3 << 20))
+    for path in (incremental / "s-x.bin", incremental):
+        os.utime(path, (NOW - 1 * DAY,) * 2)
+    monkeypatch.setattr(cache_prune, "GB", 1 << 20)
+    cache_prune.main(str(tmp_path), "github.com_me_proj", 3, 3, now=NOW)
+    assert not oldest.exists() and not incremental.exists() and newest.exists()
+
+
+def test_a_repo_built_in_the_new_layout_is_not_taken_for_stale(tmp_path):
+    _repo(tmp_path)
+    lively = _repo(tmp_path, "github.com_me_lively")
+    _new_unit(lively, "game", H1, 2)
+    os.utime(lively.parent, (NOW - 40 * DAY,) * 2)  # the directory itself last changed long ago
+    cache_prune.main(str(tmp_path), "github.com_me_proj", 3, 30, now=NOW)
+    assert lively.exists()
+
+
+def test_every_repo_together_is_kept_under_the_total(tmp_path, monkeypatch, capsys):
+    mine = _repo(tmp_path)
+    other = _repo(tmp_path, "github.com_me_other")
+    held = _repo(tmp_path, "github.com_me_held")
+    oldest = _new_unit(other, "bevy", H1, 5, size=1 << 20)
+    older = _unit(mine, "wgpu", H1, 4, size=1 << 20)
+    newer = _new_unit(other, "game", H1, 1, size=1 << 20)
+    newest = _new_unit(mine, "game", H1, 0, size=1 << 20)
+    being_built = _new_unit(held, "syn", H1, 20, size=1 << 20)
+    monkeypatch.setattr(cache_prune, "GB", 1 << 20)
+    fd = os.open(held / ".cargo-lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        cache_prune.main(str(tmp_path), "github.com_me_proj", 3, 30, total_gb=4, now=NOW)
+    finally:
+        os.close(fd)
+    assert not oldest.exists() and not older[0].exists()
+    assert newer.exists() and newest.exists() and being_built.exists()
+    assert "to keep the build cache under 4G" in capsys.readouterr().out

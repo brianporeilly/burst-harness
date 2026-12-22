@@ -238,6 +238,10 @@ class HarnessConfig:
     # under build_cache_max_gb by removing what was built longest ago. 0: never.
     build_cache_days: int = 3
     build_cache_max_gb: int = 30
+    # And every repo's output together kept under build_cache_total_gb (keep it
+    # below the volume's size), what was built longest ago in any repo removed
+    # first. 0: no limit but each repo's.
+    build_cache_total_gb: int = 150
     # MCP servers the agent connects to, as NAME=URL (remote ones, over HTTPS):
     # say, context7=https://mcp.context7.com/mcp. A key in the driver's
     # <NAME>_API_KEY is sent as a bearer token; <NAME>_BASIC_AUTH, as
