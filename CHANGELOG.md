@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.85.1 (2026-12-22)
+
+### Bug Fixes
+
+- **cache**: Prune cargo 1.100's build-dir layout, and keep the whole cache under a total
+  ([#115](https://github.com/brianporeilly/burst-harness/pull/115),
+  [`c563e6c`](https://github.com/brianporeilly/burst-harness/commit/c563e6c70f46d96d5bb3b1f7202aba998f6656bb))
+
+
 ## v0.85.0 (2026-12-21)
 
 ### Features
