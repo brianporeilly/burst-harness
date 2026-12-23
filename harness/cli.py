@@ -33,6 +33,7 @@ from . import (
     mcp,
     metrics,
     models,
+    ow_hook,
     repo_commands,
     review,
     runner,
@@ -511,7 +512,8 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
         "project": _project_result(ctx),
         "metrics": metrics.burst(ctx.lead_metrics, ctx.delegated, seconds=time.time() - ctx.started,
                                  fixups=ctx.fixups, handoffs=ctx.handoffs, checks=ctx.checks,
-                                 setup=ctx.setup, review=ctx.review, criteria=criteria, records=ctx.records),
+                                 setup=ctx.setup, review=ctx.review, criteria=criteria, records=ctx.records,
+                                 ow=ow_hook.numbers(ctx, timeouts_known=ctx.cfg.engine == "strands")),
         "config": metrics.config_label(ctx.cfg),
     }
     try:

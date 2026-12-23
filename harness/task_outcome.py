@@ -7,7 +7,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from . import git, project, project_tool, resources, state, steering, terminal
+from . import git, ow_hook, project, project_tool, resources, state, steering, terminal
 
 OUTCOME_PATH = ".harness/outcome.json"
 
@@ -111,7 +111,7 @@ class TaskOutcome:
             rules = rules.replace(task_doc, SETUP_RECORD.format(tool=self.project_tool))
         elif getattr(self.ctx, "project", False):
             rules = rules.replace(task_doc, PROJECT_RECORD.format(tool=self.project_tool))
-        return (rules + (f"\n\n{limits}" if limits else "") + terminal.check_note(cfg)
+        return (rules + (f"\n\n{limits}" if limits else "") + ow_hook.note(cfg) + terminal.check_note(cfg)
                 + steering.docs_note(cfg, self.target))
 
     def _read_outcome(self) -> tuple[dict[str, Any] | None, str | None]:

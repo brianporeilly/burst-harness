@@ -33,7 +33,7 @@ How to work:
 - Read the foundation (the documents named in your first prompt, or the prompt itself) closely. Look at what the repo already has.
 - Write the files as your first prompt describes. Run check_plan until it reports nothing wrong.
 - Use handoff_to_user only for a question the foundation can't answer and the plan can't proceed without; otherwise choose, and record the choice in DECISIONS.md.
-- The shell stops a command after 120 seconds unless you pass a longer `timeout` (in seconds).
+- The shell stops a command after {shell_timeout} seconds unless you pass a longer `timeout` (in seconds).
 
 End in exactly one terminal state:
 - finish_with_pr — the plan is written and check_plan passes. The PR is the plan, for a person to review and approve by merging.

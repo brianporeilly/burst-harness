@@ -391,6 +391,14 @@ class HarnessConfig:
     # Under each `Tool #N` line in the log, what the call was and how it went (tool_log.py), cut at this many
     # characters. 0: neither line.
     tool_log_chars: int = 160
+    # The seconds a shell call may take when the model gives no timeout of its own: the Strands shell's
+    # default, and Claude Code's Bash tool's (its maximum raised to match). The prompt says so.
+    shell_timeout: int = 120
+    # What the harness does with outwait's `ow suggest` on the agent's shell commands (ow_policy.py): "off",
+    # "prompt" (a paragraph about ow in the system prompt), "advise" (the paragraph, and ow's suggestion added
+    # to a flagged command's result), or "refuse" (the paragraph, and a command ow can replace exactly is not
+    # run; the model is told what to run instead). For measuring them against each other: metrics' `ow`.
+    ow_hook: str = "off"
     # This many tool calls with nothing recorded (steering.py): the next tool result says to record. 0: never.
     record_nudge_calls: int = 40
     # A burst that ends after real work having recorded nothing is sent back once to record (steering.py).

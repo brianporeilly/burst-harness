@@ -27,8 +27,8 @@ from strands.vended_plugins.context_offloader import ContextOffloader
 from strands.vended_plugins.skills import AgentSkills
 from strands.vended_tools import handoff_to_user, shell
 
-from . import (agents, budget, handover, images, loops, mcp, metrics, repo_rules, resources, setup_round, steering, terminal,
-               tool_log, transcript)
+from . import (agents, budget, handover, images, loops, mcp, metrics, ow_hook, ow_policy, repo_rules, resources,
+               setup_round, steering, terminal, tool_log, transcript)
 from .exec_sandbox import WRITING, file_tools
 from .exec_target import ExecTarget, LocalTarget
 from .guardrails import GitGuardrails
@@ -54,7 +54,7 @@ How to work:
 - Keep it current with update_task_doc as you go. Done is outcomes, not narrative. Decisions is why. Open questions is what you need a human to settle.
 - The document is size-capped. If a write is rejected, summarise rather than append.
 - Use handoff_to_user to ask a question mid-task; you will be resumed with the answer.
-- The shell stops a command after 120 seconds unless you pass a longer `timeout` (in seconds): give a build or a test run as long as it needs, rather than backgrounding it.
+- The shell stops a command after {shell_timeout} seconds unless you pass a longer `timeout` (in seconds): give a build or a test run as long as it needs, rather than backgrounding it.
 
 End every session in exactly one terminal state:
 - finish_with_pr — the work is reviewable.
@@ -79,7 +79,7 @@ How to work:
 - If the work shows the plan is wrong (an item that can't be met as written, a milestone too big for one PR, a step it missed), change it with amend_plan and say why. The reviewer sees every change first.
 - Don't restate the situation in your replies: say only what is new.
 - Use handoff_to_user to ask a question mid-task; you will be resumed with the answer.
-- The shell stops a command after 120 seconds unless you pass a longer `timeout` (in seconds): give a build or a test run as long as it needs, rather than backgrounding it.
+- The shell stops a command after {shell_timeout} seconds unless you pass a longer `timeout` (in seconds): give a build or a test run as long as it needs, rather than backgrounding it.
 
 End every session in exactly one terminal state:
 - finish_with_pr — the current milestone's Accept items are met and the work is reviewable.
@@ -341,9 +341,10 @@ def _call(agent: Agent, prompt: Any) -> Any:
 
 
 def delegate_tool(target: ExecTarget, cfg: HarnessConfig, usage: dict[str, dict[str, Any]], state_dir: str,
-                  limits: budget.Budget | None = None, record: transcript.Transcript | None = None) -> Any:
+                  limits: budget.Budget | None = None, record: transcript.Transcript | None = None,
+                  ow: ow_policy.Record | None = None) -> Any:
     """The lead's delegate tool, for cfg.delegate_to's profiles; None when there are none."""
-    delegate = delegate_function(target, cfg, usage, state_dir, limits, record)
+    delegate = delegate_function(target, cfg, usage, state_dir, limits, record, ow=ow)
     return tool(delegate, name="delegate", description=delegate_description(cfg)) if delegate else None
 
 
@@ -355,7 +356,8 @@ def delegate_description(cfg: HarnessConfig) -> str:
 def delegate_function(target: ExecTarget, cfg: HarnessConfig, usage: dict[str, dict[str, Any]],
                       state_dir: str, limits: budget.Budget | None = None,
                       record: transcript.Transcript | None = None,
-                      watch: Callable[[Agent], None] | None = None) -> Callable[[str, str], str] | None:
+                      watch: Callable[[Agent], None] | None = None,
+                      ow: ow_policy.Record | None = None) -> Callable[[str, str], str] | None:
     """What a delegate call does, for cfg.delegate_to's profiles: delegate(to, task) -> the report.
     None when there are none. A Strands lead has it as a tool; a Claude Code lead over MCP (claude_lead.py).
 
@@ -363,7 +365,8 @@ def delegate_function(target: ExecTarget, cfg: HarnessConfig, usage: dict[str, d
     tools, and the git guardrails, and returns its final reply. Calls run one at
     a time, as they share one checkout. What each uses is added to `usage`. With `limits`, the burst's budget
     (budget.py), a delegate is stopped once one is reached. With `record`, the burst's transcript, each is
-    recorded in it. `watch`, when given, is called with each delegate's agent before it starts.
+    recorded in it. `watch`, when given, is called with each delegate's agent before it starts. With `ow`, the
+    burst's record of ow_hook's checks (ow_hook.py), the delegates' shell calls are counted in it.
     """
     names = cfg.delegate_to
     if not names:
@@ -386,7 +389,7 @@ def delegate_function(target: ExecTarget, cfg: HarnessConfig, usage: dict[str, d
             helper = None
             before = _files(target) if read_only else None
             try:
-                helper = _helper(target, helper_cfg, state_dir, prompt=prompt, read_only=read_only)
+                helper = _helper(target, helper_cfg, state_dir, prompt=prompt, read_only=read_only, ow=ow)
                 if limits is not None:
                     limits.watch(helper, helper_cfg)
                 looping = loops.Loops(helper_cfg, delegate=True)
@@ -427,7 +430,7 @@ def delegate_function(target: ExecTarget, cfg: HarnessConfig, usage: dict[str, d
 
 
 def _helper(target: ExecTarget, cfg: HarnessConfig, state_dir: str, *, prompt: str = "",
-            read_only: bool = False) -> Agent:
+            read_only: bool = False, ow: ow_policy.Record | None = None) -> Agent:
     """A delegate: the sandbox and its tools, no session, no task tools, no delegating.
 
     `prompt` is added to its instructions; a read-only one can read files but not write or edit them.
@@ -442,13 +445,14 @@ def _helper(target: ExecTarget, cfg: HarnessConfig, state_dir: str, *, prompt: s
         retry_strategy=retry_strategy(cfg),
         sandbox=sandbox,
         system_prompt=DELEGATE_PROMPT.format(repo=target.describe()) + (READ_ONLY_PROMPT if read_only else "")
-        + _limits(target, sees) + repo_rules.prompt(target, cfg)
+        + _limits(target, sees) + ow_hook.note(cfg) + repo_rules.prompt(target, cfg)
         + (f"\n\n{prompt}" if prompt else ""),
         tools=[*exec_tools, *mcp.clients(cfg), *([images.view_image_tool(target)] if sees else [])],
         plugins=[ContextOffloader(storage=offload_storage(target, state_dir),
                                   max_result_tokens=cfg.offload_max_result_tokens,
                                   preview_tokens=cfg.offload_preview_tokens)],
-        interventions=[GitGuardrails(target, cfg)],
+        interventions=[GitGuardrails(target, cfg),
+                       ow_hook.OwHook(target, cfg, ow if ow is not None else ow_policy.Record(ow_policy.check_mode(cfg.ow_hook)))],
         conversation_manager=conversation_manager(cfg),
     )
 
@@ -542,7 +546,7 @@ def build_agent(ctx: HarnessContext) -> tuple[Agent, SnapshotSessionManager]:
     doc_rel = f"{cfg.docs_dir}/{ctx.slug}.md"
     rules = repo_rules.prompt(target, cfg, ctx.context_files) + terminal.check_note(cfg)
     limits = budget.of(ctx)
-    delegate = delegate_tool(target, cfg, ctx.delegated, str(state_dir), limits, transcript.of(ctx))
+    delegate = delegate_tool(target, cfg, ctx.delegated, str(state_dir), limits, transcript.of(ctx), ow=ow_hook.of(ctx))
     sees = images.sees_images(cfg)
     agent = Agent(
         model=model,
@@ -558,11 +562,12 @@ def build_agent(ctx: HarnessContext) -> tuple[Agent, SnapshotSessionManager]:
             remote=cfg.remote,
             base=cfg.base_branch,
             doc=doc_rel,
-        ) + _limits(target, sees) + rules + steering.docs_note(cfg, target) + (LEAD_PROMPT.format(roster=agents.roster(cfg, cfg.delegate_to)) if delegate else ""),
+            shell_timeout=cfg.shell_timeout,
+        ) + _limits(target, sees) + ow_hook.note(cfg) + rules + steering.docs_note(cfg, target) + (LEAD_PROMPT.format(roster=agents.roster(cfg, cfg.delegate_to)) if delegate else ""),
         tools=[*exec_tools, handoff_to_user, *make_tools(ctx), *mcp.clients(cfg), *([delegate] if delegate else []),
                *([images.view_image_tool(target)] if sees else [])],
         plugins=plugins,
-        interventions=[GitGuardrails(target, cfg)],
+        interventions=[GitGuardrails(target, cfg), ow_hook.OwHook(target, cfg, ow_hook.of(ctx))],
         conversation_manager=conversation_manager(cfg, lambda: CUT_WHERE.format(where=handover.where_you_are(ctx))),
     )
     limits.watch(agent, cfg, lead=True)

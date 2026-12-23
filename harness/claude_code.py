@@ -64,7 +64,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import agents, budget, credentials, git, git_policy, mcp, models, terminal, transcript
+from . import agents, budget, credentials, git, git_policy, mcp, models, ow_hook, ow_policy, terminal, transcript
 from .agent_sandbox import label_value
 from .claude_usage import ClaudeUsage
 from .containers import MODEL_CREDENTIALS
@@ -84,6 +84,8 @@ CREDENTIAL_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AU
 TOKEN_FILE = f"{REMOTE_DIR}/model-token"
 # The MCP servers with their keys' headers, when no gateway adds them (mcp.direct()): a file, never argv.
 MCP_FILE = "mcp.json"
+OW_LOG = "ow-log.jsonl"  # ow_hook's record (ow_policy.py), written by its hook
+BASH_MAX_MS = 600_000  # Claude Code's own most for a Bash call
 HELPER_TTL_MS = 5 * 60 * 1000
 REFRESH_MAX_SECONDS = 60
 
@@ -157,6 +159,9 @@ class ClaudeCodeEngine(TaskOutcome):
     delegate: Callable[[str, str], str] | None = None
     # The MCP servers' config with their keys, when no gateway adds them (prepare()); "" otherwise.
     mcp_file: str = ""
+    # ow_hook's check (ow_policy.py, run as a hook) and its record, in advise and refuse; "" otherwise.
+    ow_path: str = ""
+    ow_log: str = ""
 
     def __init__(self, ctx: HarnessContext) -> None:
         if not isinstance(ctx.target, SubprocessTarget):
@@ -231,12 +236,19 @@ class ClaudeCodeEngine(TaskOutcome):
             # Local: Claude runs as you, with your own ~/.claude config and
             # environment. The harness does not touch either.
             self.hook_path = git_policy.__file__
+            if cfg.ow_hook in ow_policy.CHECKED:
+                self.ow_path, self.ow_log = ow_policy.__file__, str(self.state_dir() / OW_LOG)
+                self._upload(self.ow_log, "")
             if cfg.claude_json or cfg.claude_settings:
                 print("Local target: ignoring claude_json/claude_settings; your own ~/.claude config applies.")
             return
 
         self._upload(f"{self.dir}/git_policy.py", Path(git_policy.__file__).read_text())
         self.hook_path = f"{self.dir}/git_policy.py"
+        if cfg.ow_hook in ow_policy.CHECKED:
+            self.ow_path, self.ow_log = f"{self.dir}/ow_policy.py", f"{self.dir}/{OW_LOG}"
+            self._upload(self.ow_path, Path(ow_policy.__file__).read_text())
+            self._upload(self.ow_log, "")
 
         endpoint = models.target_endpoint(cfg)
         if endpoint is not None:
@@ -320,6 +332,21 @@ class ClaudeCodeEngine(TaskOutcome):
         settings: dict[str, Any] = {"hooks": {"PreToolUse": [
             {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
         ]}}
+        if self.ow_path:
+            # refuse: before the command, as the git rules are; advise: after it, adding to its result.
+            phase, event = ("pre", "PreToolUse") if cfg.ow_hook == "refuse" else ("post", "PostToolUse")
+            ow = shlex.join(["python3", self.ow_path, "--mode", cfg.ow_hook, "--phase", phase, "--log", self.ow_log])
+            settings["hooks"].setdefault(event, []).append(
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": ow}]})
+            if phase == "post":  # the call after a decision is noted before it runs, in either mode
+                note = shlex.join(["python3", self.ow_path, "--mode", cfg.ow_hook, "--phase", "pre",
+                                   "--log", self.ow_log])
+                settings["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command",
+                                                                                       "command": note}]})
+        if cfg.shell_timeout != ow_hook.DEFAULT_SHELL_TIMEOUT:
+            # The Bash tool's default, and its most allowed, so the default is never cut back to it.
+            ms = cfg.shell_timeout * 1000
+            settings["env"] = {"BASH_DEFAULT_TIMEOUT_MS": str(ms), "BASH_MAX_TIMEOUT_MS": str(max(ms, BASH_MAX_MS))}
         if self.keeper is not None:
             settings["apiKeyHelper"] = f"cat {shlex.quote(self.token_file)}"
         if not cfg.claude_attribution:
@@ -588,6 +615,9 @@ class ClaudeCodeEngine(TaskOutcome):
         from .cli import _delegated
 
         self.ctx.lead_metrics = self.metrics()
+        if self.ow_log:
+            found = self.target.run_shell(f"cat {shlex.quote(self.ow_log)} 2>/dev/null", check=False, cwd="/")
+            ow_hook.of(self.ctx).decisions = ow_policy.Record.from_lines(self.ctx.cfg.ow_hook, found.stdout).decisions
         if self.result is None:
             return "  no Claude Code result recorded" + _delegated(self.ctx.delegated)
         usage = self.result.get("usage") or {}

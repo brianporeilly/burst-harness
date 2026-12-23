@@ -577,6 +577,29 @@ which and how often, so a loop shows while the run goes. Tokens the harness
 sends and a URL's credentials are masked; a secret written into a command is
 not, beyond the cut. `tool_log_chars = 0` turns both lines off.
 
+**The shell's timeout, and outwait.** `shell_timeout` (120) is how long a shell
+call may run when the model gives no timeout of its own: the Strands shell's
+default, and Claude Code's Bash tool's. The prompt says the number. The sandbox
+images carry outwait (`ow`), which runs a long command as a job that keeps its
+exit code and all its output. `ow_hook` is for measuring whether agents do
+better with it:
+
+- `off` (the default): nothing; `ow` is there, but nothing mentions it.
+- `prompt`: a paragraph about `ow` in the system prompt.
+- `advise`: the paragraph, and when `ow suggest` flags a shell command (a build
+  piped into a filter, which hides its exit code; a loop polling a file), its
+  suggestion is added to the command's result.
+- `refuse`: the paragraph, and a command `ow` can replace exactly isn't run:
+  the model is told why and what to run instead. The same command a third
+  time goes through, so a model that can't comply isn't stuck.
+
+Both engines: Strands through an intervention next to the git guardrails,
+Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's
+`metrics.ow` has each decision and what the model's next shell call did (ran
+`ow`, ran the same command again, something else), and the `ow` jobs left
+running, which are stopped before the harness commits. `metrics.shell_timeouts`
+counts the shell calls that ran out of time, in every mode (Strands only).
+
 **Rust without rustup.** The sandbox image's Rust is Fedora's, updated with the
 image, with the wasm32-unknown-unknown target. There is no rustup, since it would
 fetch toolchains into every fresh sandbox. In a sandbox with Rust and no rustup,

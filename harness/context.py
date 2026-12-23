@@ -71,6 +71,8 @@ class HarnessContext:
     transcript: object = None
     # The lead's loop watch (loops.py), made when first asked for.
     loops: object = None
+    # outwait's check on the shell (ow_hook.py): its decisions, timed-out shell calls, jobs left running.
+    ow: object = None
     # A project (project.py): the repo's PLAN.md has a roadmap, so PROGRESS.md and DECISIONS.md are the record,
     # not the task document. Decided as the burst starts (cli._drive), once its branch is checked out.
     project: bool = False

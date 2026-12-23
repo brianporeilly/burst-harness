@@ -30,12 +30,24 @@
 # sandbox. Rust is Fedora's, updated with the image; the harness tells the agent
 # so, and that a rust-toolchain.toml is not applied.
 #
-# Also provides tmux (sessions that survive a dropped exec), Claude Code, and
-# opencode and zellij (`harness session`).
+# Also provides tmux (sessions that survive a dropped exec), Claude Code,
+# opencode and zellij (`harness session`), and outwait (`ow`, below).
 #
 # Deliberately absent: credentials of any kind, and gh. The harness clones and
 # pushes with a token it passes per command, and opens PRs from the driver, so
 # nothing in here can push or exfiltrate a token.
+# outwait (`ow`): long commands run as jobs that keep their exit code and all
+# their output, and `ow suggest`, which the harness's ow_hook asks about the
+# agent's shell commands (harness/ow_policy.py). No release of it yet, so it is
+# built from a pinned commit, in a stage of its own: the image keeps only the
+# binary.
+FROM registry.fedoraproject.org/fedora:44 AS outwait
+ARG OUTWAIT_COMMIT=a243ecd02ac22914685b96a3d2483a89d48d6da0
+RUN dnf -y install cargo gcc git && dnf clean all \
+ && cargo install --locked --root /opt/outwait \
+      --git https://github.com/brianporeilly/outwait --rev "$OUTWAIT_COMMIT" outwait \
+ && /opt/outwait/bin/ow --version
+
 FROM registry.fedoraproject.org/fedora:44 AS sandbox
 
 RUN dnf -y install --setopt=install_weak_deps=False \
@@ -156,6 +168,7 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /tmp/cargo-binstall.tgz" | sha256sum -c - \
  && tar xzf /tmp/cargo-binstall.tgz -C /usr/local/bin cargo-binstall && rm /tmp/cargo-binstall.tgz \
  && cargo-binstall -V
+COPY --from=outwait /opt/outwait/bin/ow /usr/local/bin/ow
 USER 1000
 
 # Claude Code config is composed at container start by burst-sandbox-init from
