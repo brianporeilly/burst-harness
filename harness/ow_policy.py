@@ -10,6 +10,10 @@ outwait (`ow`, in the sandbox images) runs long commands as jobs that keep their
   refuse   the paragraph; a line ow would refuse (its `refuse`: what ow can replace exactly) does not run, and the
            model is told why and what to run instead. The same line refused twice before is let through the
            third time, recorded as `overrode`, so a model that can't comply is not stuck
+  run      the paragraph; a line ow would refuse runs as ow's `line` instead (each refused part replaced: the build
+           as a job, waited on for up to 100s, the model's own filters over all its output, the job's exit code),
+           and the result says so. Strands only. A refused line with no `line` (ow can't replace it with
+           certainty: `if make | grep x`, inside `bash -c '...'`) is refused as in refuse, and counted (`no_line`)
 
 What each check decided, and what the model's next shell call did after it (ran ow, ran the same line again,
 something else), is recorded for HARNESS_RESULT's `metrics.ow` (numbers()), so an A/B of the modes needs no
@@ -32,8 +36,10 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-MODES = ("off", "prompt", "advise", "refuse")
-CHECKED = ("advise", "refuse")
+MODES = ("off", "prompt", "advise", "refuse", "run")
+CHECKED = ("advise", "refuse", "run")
+WAIT_SECONDS = 100  # each `ow wait` in a `line` waits this long at most
+WAIT_MARGIN = 60  # and the rest of the line this long, for its shell call's timeout
 OVERRIDE_AT = 3  # the time the same refused line is let through
 DECISIONS_KEPT = 100  # in numbers(): the first this many, each command cut to COMMAND_CHARS
 COMMAND_CHARS = 200
@@ -48,17 +54,28 @@ def check_mode(mode: str) -> str:
     return mode
 
 
-def suggestions(run: Callable[[str], tuple[int, str]], command: str) -> list[dict[str, Any]]:
-    """ow's suggestions for one line; `run(shell)` gives a shell command's exit code and output. [] when it has
-    none, or the check could not be made."""
+def suggestions(run: Callable[[str], tuple[int, str]], command: str) -> tuple[list[dict[str, Any]], str]:
+    """ow's suggestions for one line, and its `line` to run instead ("" when it gives none); `run(shell)` gives a
+    shell command's exit code and output. Nothing when it has no suggestion, or the check could not be made."""
     code, out = run(f"ow suggest --json -- {shlex.quote(command)}")
     if code != 1:  # 0: nothing to suggest; anything else: no ow, or it failed
-        return []
+        return [], ""
     try:
-        found = json.loads(out).get("suggestions") or []
+        parsed = json.loads(out)
+        found, line = parsed.get("suggestions") or [], parsed.get("line")
     except (ValueError, AttributeError):
-        return []
-    return [s for s in found if isinstance(s, dict)]
+        return [], ""
+    return [s for s in found if isinstance(s, dict)], line if isinstance(line, str) else ""
+
+
+def line_timeout(line: str) -> int:
+    """The seconds a `line`'s shell call needs: each of its waits, and some for the rest."""
+    return WAIT_SECONDS * max(1, line.count("ow wait ")) + WAIT_MARGIN
+
+
+def ran_as(line: str) -> str:
+    return (f"[harness] outwait: this ran as `{line}`: the build as an ow job, with your filters over its output "
+            "and its exit code. `ow wait NAME` waits for a job still running, `ow read NAME` shows its output.")
 
 
 def advice(found: list[dict[str, Any]]) -> str:
@@ -119,33 +136,37 @@ class Record:
         self.followed(kind)
         return kind
 
-    def decide(self, command: str, found: list[dict[str, Any]]) -> tuple[str, str]:
-        """In this mode, for this line and ow's suggestions: the action ("", advised, refused, overrode) and the
-        text for the model (the advice, or the refusal's reason)."""
+    def decide(self, command: str, found: list[dict[str, Any]], line: str = "") -> tuple[str, str]:
+        """In this mode, for this line, ow's suggestions and its `line`: the action ("", advised, refused,
+        overrode, rewritten) and its text (the advice, the refusal's reason, or the line to run)."""
         if self.mode == "advise" and found:
             self._add("advised", found, command)
             return "advised", advice(found)
         refusing = [s for s in found if s.get("refuse")]
-        if self.mode != "refuse" or not refusing:
+        if self.mode not in ("refuse", "run") or not refusing:
             return "", ""
+        if self.mode == "run" and line:
+            self._add("rewritten", refusing, command)
+            return "rewritten", line
         before = sum(1 for d in self.decisions if d["action"] == "refused" and d["command"] == command)
         if before + 1 >= OVERRIDE_AT:
             self._add("overrode", refusing, command)
             return "overrode", ""
-        self._add("refused", refusing, command)
+        self._add("refused", refusing, command, no_line=self.mode == "run")
         return "refused", refusal(refusing)
 
-    def _add(self, action: str, found: list[dict[str, Any]], command: str) -> None:
+    def _add(self, action: str, found: list[dict[str, Any]], command: str, *, no_line: bool = False) -> None:
         self.decisions.append({"action": action, "code": ",".join(sorted({str(s.get("code")) for s in found})),
-                               "command": command, "next": None})
+                               "command": command, "next": None, **({"no_line": True} if no_line else {})})
 
     def numbers(self) -> dict[str, Any]:
         """HARNESS_RESULT's metrics.ow."""
         count = {action: sum(1 for d in self.decisions if d["action"] == action)
-                 for action in ("advised", "refused", "overrode")}
+                 for action in ("advised", "refused", "overrode", "rewritten")}
         return {
             "mode": self.mode,
             **count,
+            "no_line": sum(1 for d in self.decisions if d.get("no_line")),  # run: refused, ow had no line for it
             "next": {kind: sum(1 for d in self.decisions if d["next"] == kind) for kind in ("ow", "same", "other")},
             "decisions": [{"action": d["action"], "code": d["code"], "command": d["command"][:COMMAND_CHARS],
                            "next": d["next"]} for d in self.decisions[:DECISIONS_KEPT]],
@@ -167,7 +188,7 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     """Claude Code's hook: `--phase pre` refuses (exit 2, the reason on stderr), `--phase post` advises (its JSON
     on stdout). Every call is noted in --log, so the next one after a decision is classified."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--mode", required=True, choices=("advise", "refuse"))
     parser.add_argument("--phase", required=True, choices=("pre", "post"))
     parser.add_argument("--log", required=True)
     args = parser.parse_args(argv)
@@ -187,7 +208,7 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     if args.phase == "pre" and (kind := record.before(command)):
         new.append({"next": kind})
     checked = args.mode == "refuse" and args.phase == "pre" or args.mode == "advise" and args.phase == "post"
-    action, text = record.decide(command, suggestions(run, command)) if checked else ("", "")
+    action, text = record.decide(command, suggestions(run, command)[0]) if checked else ("", "")
     if action:
         last = record.decisions[-1]
         new.append({"action": last["action"], "code": last["code"], "command": last["command"]})

@@ -24,7 +24,8 @@ REFUSE = {"code": "filtered_command", "why": "The pipe hides cargo's exit code."
           "use": "run `ow run --name test --wait -- cargo test`", "refuse": True}
 ADVISE_ONLY = {"code": "sleep_then_check", "why": "A fixed sleep.", "use": "`ow wait`", "refuse": False}
 
-# `ow suggest --json`: the filtered build refused, a sleep only advised. `ow ls`: the jobs in $FAKE_OW_JOBS.
+# `ow suggest --json`: the filtered build refused, with a `line` unless it says NOLINE; a sleep only advised. `ow ls`:
+# the jobs in $FAKE_OW_JOBS.
 # `ow kill`: noted in $FAKE_OW_LOG. Anything else (ow run, ow wait): prints its arguments.
 FAKE_OW = r'''#!PYTHON
 import json, os, sys
@@ -39,7 +40,10 @@ if args[:2] == ["suggest", "--json"]:
         found.append(REFUSE)
     if line.startswith("sleep"):
         found.append(ADVISE_ONLY)
-    print(json.dumps({"suggestions": found}))
+    out = {"suggestions": found}
+    if found and "| tail" in line and "NOLINE" not in line:
+        out["line"] = "echo ran-by-ow"
+    print(json.dumps(out))
     sys.exit(1 if found else 0)
 if args[:1] == ["ls"]:
     print(json.dumps({"v": 1, "jobs": json.loads(os.environ.get("FAKE_OW_JOBS", "[]")), "more": 0}))
@@ -82,6 +86,19 @@ def test_advise_advises_on_everything_ow_flags_and_off_and_prompt_do_nothing():
         assert ow_policy.Record(mode).decide(FILTERED, [REFUSE]) == ("", "")
 
 
+def test_run_runs_owns_line_and_refuses_what_it_has_no_line_for():
+    record = ow_policy.Record("run")
+    assert record.decide(FILTERED, [REFUSE], "{ ow run; }") == ("rewritten", "{ ow run; }")
+    assert record.decide("sleep 30; tail x.log", [ADVISE_ONLY], "") == ("", "")
+    assert record.decide("if make | grep x; then :; fi", [REFUSE], "")[0] == "refused"  # no line: as in refuse
+    record.decide("if make | grep x; then :; fi", [REFUSE], "")
+    assert record.decide("if make | grep x; then :; fi", [REFUSE], "")[0] == "overrode"
+    numbers = record.numbers()
+    assert (numbers["rewritten"], numbers["refused"], numbers["overrode"], numbers["no_line"]) == (1, 2, 1, 2)
+    assert ow_policy.line_timeout("{ ow run; ow wait a; }") == 160
+    assert ow_policy.line_timeout("ow wait a ... ow wait b") == 260  # two builds: up to 100s each
+
+
 def test_what_the_next_shell_call_did_after_a_decision_is_recorded():
     record = ow_policy.Record("refuse")
     assert record.before("ls") == ""  # nothing decided yet
@@ -103,13 +120,15 @@ def test_what_the_next_shell_call_did_after_a_decision_is_recorded():
 
 
 def test_a_check_that_cannot_be_made_finds_nothing():
-    assert ow_policy.suggestions(lambda shell: (127, ""), FILTERED) == []  # no ow
-    assert ow_policy.suggestions(lambda shell: (0, ""), "ls") == []
-    assert ow_policy.suggestions(lambda shell: (1, "not json"), FILTERED) == []
+    assert ow_policy.suggestions(lambda shell: (127, ""), FILTERED) == ([], "")  # no ow
+    assert ow_policy.suggestions(lambda shell: (0, ""), "ls") == ([], "")
+    assert ow_policy.suggestions(lambda shell: (1, "not json"), FILTERED) == ([], "")
     asked = []
     found = ow_policy.suggestions(lambda shell: (asked.append(shell), (1, json.dumps({"suggestions": [REFUSE]})))[1],
                                   "echo 'a b'")
-    assert found == [REFUSE] and asked == ["ow suggest --json -- 'echo '\"'\"'a b'\"'\"''"]
+    assert found == ([REFUSE], "") and asked == ["ow suggest --json -- 'echo '\"'\"'a b'\"'\"''"]
+    with_line = json.dumps({"suggestions": [REFUSE], "line": "{ ow run; }"})
+    assert ow_policy.suggestions(lambda shell: (1, with_line), FILTERED) == ([REFUSE], "{ ow run; }")
     with pytest.raises(ValueError, match="ow_hook must be one of"):
         ow_policy.check_mode("block")
 
@@ -180,6 +199,11 @@ def test_claude_code_is_given_the_hook_and_the_timeout_in_its_settings():
     assert "--mode advise --phase pre" in settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
     assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "600000"}
 
+    from harness.claude_code import ClaudeCodeError
+
+    with pytest.raises(ClaudeCodeError, match="Strands engine only"):
+        engine(ow_hook="run")
+
     prompted, _, settings = engine(ow_hook="prompt")
     assert len(settings["hooks"]["PreToolUse"]) == 1 and "outwait (`ow`) is installed" in prompted.rules()
     assert "outwait" not in plain.rules()
@@ -202,9 +226,9 @@ def _burst(tmp_path, origin, name, script, capsys):
 
 
 def _results(requests):
-    """Every tool result the model was sent, in order."""
-    return [json.dumps(block) for request in requests for message in request.get("messages", [])
-            if message.get("role") == "tool" for block in [message.get("content")]]
+    """Every tool result the model was sent, in order: the last request has them all."""
+    return [json.dumps(message.get("content")) for message in requests[-1].get("messages", [])
+            if message.get("role") == "tool"]
 
 
 PAUSE = [{"tool": "pause_for_review", "args": {"summary": "s", "next_step": "n"}}, {"text": "Paused."}]
@@ -241,6 +265,19 @@ def test_a_strands_burst_advises_after_a_command_runs(tmp_path, origin, fake_ow,
     assert result["metrics"]["ow"]["advised"] == 1 and result["metrics"]["ow"]["left_running"] == []
 
 
+def test_a_strands_burst_in_run_runs_owns_line_instead(tmp_path, origin, fake_ow, monkeypatch, capsys):
+    monkeypatch.setenv("HARNESS_OW_HOOK", "run")
+    script = [{"tool": "shell", "args": {"command": "echo cargo test output | tail -5"}},
+              {"tool": "shell", "args": {"command": "echo NOLINE | tail -1"}}, *PAUSE]
+    requests, result, _ = _burst(tmp_path, origin, "t1", script, capsys)
+    results = _results(requests)
+    assert "ran-by-ow" in results[0] and "cargo test output" not in results[0]  # ow's line ran in its place
+    assert "[harness] outwait: this ran as `echo ran-by-ow`" in results[0]
+    assert "Not run." in results[1]  # no line for it: refused
+    ow = result["metrics"]["ow"]
+    assert (ow["rewritten"], ow["refused"], ow["no_line"], ow["next"]["other"]) == (1, 1, 1, 1)
+
+
 def test_with_ow_hook_off_nothing_is_asked_and_a_shell_timeout_is_counted(
         tmp_path, origin, fake_ow, monkeypatch, capsys):
     monkeypatch.setenv("HARNESS_SHELL_TIMEOUT", "1")
@@ -274,6 +311,20 @@ def test_a_timeout_the_model_gave_is_kept_and_a_check_that_fails_lets_the_line_r
     assert none.tool_use["input"]["timeout"] == 900
     other = SimpleNamespace(tool_use={"name": "file_read", "toolUseId": "3", "input": {"path": "x"}})
     assert type(hook.before_tool_call(other)).__name__ == "Proceed"
+
+
+def test_a_rewritten_line_is_given_time_for_its_waits():
+    class Target:
+        def run_shell(self, command, check=True):
+            return SimpleNamespace(returncode=1, stdout=json.dumps({"suggestions": [REFUSE], "line": "L ow wait x"}),
+                                   stderr="")
+
+    for given, expected in ((None, 160), (30, 160), (600, 600)):
+        hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="run"), ow_policy.Record("run"))
+        event = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1",
+                                          "input": {"command": FILTERED, **({"timeout": given} if given else {})}})
+        hook.before_tool_call(event).apply(event)
+        assert event.tool_use["input"] == {"command": "L ow wait x", "timeout": expected}
 
 
 def test_jobs_left_running_are_not_looked_for_with_ow_hook_off_or_without_ow():

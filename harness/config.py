@@ -397,7 +397,8 @@ class HarnessConfig:
     # What the harness does with outwait's `ow suggest` on the agent's shell commands (ow_policy.py): "off",
     # "prompt" (a paragraph about ow in the system prompt), "advise" (the paragraph, and ow's suggestion added
     # to a flagged command's result), or "refuse" (the paragraph, and a command ow can replace exactly is not
-    # run; the model is told what to run instead). For measuring them against each other: metrics' `ow`.
+    # run; the model is told what to run instead), or "run" (Strands only: the paragraph, and such a command runs
+    # as ow's replacement for it, the build as a job). For measuring them against each other: metrics' `ow`.
     ow_hook: str = "off"
     # This many tool calls with nothing recorded (steering.py): the next tool result says to record. 0: never.
     record_nudge_calls: int = 40
