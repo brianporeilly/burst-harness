@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.86.0 (2026-12-23)
+
+### Features
+
+- **agent**: Ow_hook and shell_timeout, for measuring outwait against plain shell use
+  ([#116](https://github.com/brianporeilly/burst-harness/pull/116),
+  [`f0d5248`](https://github.com/brianporeilly/burst-harness/commit/f0d52483443100bb1bef787eaf1b2f796452dc18))
+
+
 ## v0.85.1 (2026-12-22)
 
 ### Bug Fixes
