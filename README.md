@@ -592,6 +592,12 @@ better with it:
 - `refuse`: the paragraph, and a command `ow` can replace exactly isn't run:
   the model is told why and what to run instead. The same command a third
   time goes through, so a model that can't comply isn't stuck.
+- `run` (Strands only): the paragraph, and such a command runs as `ow`'s
+  replacement for it instead (`ow suggest`'s `line`): the build as a job, up to
+  100 s per build, with the model's own filters over all its output and the
+  build's exit code; the result says what ran. A command `ow` can't replace
+  with certainty (`if make | grep x`) is refused as in `refuse`, and counted
+  (`no_line`).
 
 Both engines: Strands through an intervention next to the git guardrails,
 Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's

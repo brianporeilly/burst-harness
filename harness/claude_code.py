@@ -206,6 +206,8 @@ class ClaudeCodeEngine(TaskOutcome):
         if cfg.claude_permission_mode == BYPASS and not self.remote:
             raise ClaudeCodeError(f"claude_permission_mode {BYPASS} runs anything without asking: only in a sandbox "
                                   "(a container or a cluster target), not on the local target.")
+        if cfg.ow_hook == "run":
+            raise ClaudeCodeError("ow_hook = run is for the Strands engine only, so far: use advise or refuse.")
         if missing := self.target.missing_commands(("claude", "python3")):
             raise ClaudeCodeError(
                 f"engine=claude-code needs {', '.join(missing)} in {self.target.describe()} "

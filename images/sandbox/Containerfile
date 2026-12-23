@@ -42,7 +42,7 @@
 # built from a pinned commit, in a stage of its own: the image keeps only the
 # binary.
 FROM registry.fedoraproject.org/fedora:44 AS outwait
-ARG OUTWAIT_COMMIT=a243ecd02ac22914685b96a3d2483a89d48d6da0
+ARG OUTWAIT_COMMIT=b16d4aa1f2232d6fc69ffff24ecbf40be407d133
 RUN dnf -y install cargo gcc git && dnf clean all \
  && cargo install --locked --root /opt/outwait \
       --git https://github.com/brianporeilly/outwait --rev "$OUTWAIT_COMMIT" outwait \

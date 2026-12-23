@@ -5,8 +5,9 @@ The modes and what is recorded are in ow_policy.py, which the Claude Code engine
 
 * OwHook, an intervention next to the git guardrails on every Strands agent (lead and delegates). Before a shell
   call it gives it `shell_timeout` when the model set none, notes what the call did after the last decision,
-  and asks the target's `ow suggest` about the line (in advise and refuse); a refusal is a Deny, advice is added
-  to the call's result afterwards. A call that ran out of time ("Execution timed out after N seconds") is
+  and asks the target's `ow suggest` about the line (in advise, refuse and run); a refusal is a Deny, advice is
+  added to the call's result afterwards, and in run the line becomes ow's `line`, with time for its waits, and
+  the result says what ran. A call that ran out of time ("Execution timed out after N seconds") is
   counted in every mode, off included: metrics' `shell_timeouts`.
 * note(): the paragraph about ow for the system prompt, in every mode but off.
 * stop_jobs(): before the harness commits, in every mode but off, any ow job still running is recorded
@@ -86,16 +87,24 @@ class OwHook(InterventionHandler):
         if not isinstance(command, str):
             return Proceed()
         self.record.before(command)
+        changes: dict[str, Any] = {}
+        if tool_input.get("timeout") is None and self.timeout != DEFAULT_SHELL_TIMEOUT:
+            changes["timeout"] = self.timeout
         if self.record.mode in ow_policy.CHECKED:
-            action, text = self.record.decide(command, ow_policy.suggestions(self._ask, command))
+            found, line = ow_policy.suggestions(self._ask, command)
+            action, text = self.record.decide(command, found, line)
             if action == "refused":
                 return Deny(reason=text)
             if action == "advised":
                 self.advice[str(use.get("toolUseId"))] = text
-        if self.timeout != DEFAULT_SHELL_TIMEOUT and tool_input.get("timeout") is None:
-            return Transform(apply=lambda e: e.tool_use["input"].__setitem__("timeout", self.timeout),
-                             reason=f"shell_timeout {self.timeout}")
-        return Proceed()
+            if action == "rewritten":
+                # The line waits up to 100s a build: its call is given that long, at least.
+                given = tool_input.get("timeout") or changes.get("timeout") or DEFAULT_SHELL_TIMEOUT
+                changes |= {"command": text, "timeout": max(given, ow_policy.line_timeout(text))}
+                self.advice[str(use.get("toolUseId"))] = ow_policy.ran_as(text)
+        if not changes:
+            return Proceed()
+        return Transform(apply=lambda e: e.tool_use["input"].update(changes), reason=f"ow_hook: {sorted(changes)}")
 
     def after_tool_call(self, event: AfterToolCallEvent, **kwargs: object) -> InterventionAction:
         use = event.tool_use or {}
@@ -111,7 +120,7 @@ class OwHook(InterventionHandler):
         def add(e: AfterToolCallEvent) -> None:
             e.result = {**e.result, "content": [*(e.result.get("content") or []), {"text": advice}]}
 
-        return Transform(apply=add, reason="ow advice")
+        return Transform(apply=add, reason="ow_hook's note")
 
 
 def stop_jobs(ctx: Any) -> None:
