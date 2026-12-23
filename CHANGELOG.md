@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.87.0 (2026-12-23)
+
+### Features
+
+- **agent**: Ow_hook = run, the harness runs outwait's replacement line itself
+  ([#117](https://github.com/brianporeilly/burst-harness/pull/117),
+  [`86bc93e`](https://github.com/brianporeilly/burst-harness/commit/86bc93e73b8a89b5121fbe981bddf7f98ff8010f))
+
+
 ## v0.86.0 (2026-12-23)
 
 ### Features
