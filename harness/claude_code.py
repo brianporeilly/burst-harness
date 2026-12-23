@@ -337,7 +337,8 @@ class ClaudeCodeEngine(TaskOutcome):
         if self.ow_path:
             # refuse: before the command, as the git rules are; advise: after it, adding to its result.
             phase, event = ("pre", "PreToolUse") if cfg.ow_hook == "refuse" else ("post", "PostToolUse")
-            ow = shlex.join(["python3", self.ow_path, "--mode", cfg.ow_hook, "--phase", phase, "--log", self.ow_log])
+            ow = shlex.join(["python3", self.ow_path, "--mode", cfg.ow_hook, "--phase", phase, "--log", self.ow_log,
+                             "--shell-timeout", str(cfg.shell_timeout)])
             settings["hooks"].setdefault(event, []).append(
                 {"matcher": "Bash", "hooks": [{"type": "command", "command": ow}]})
             if phase == "post":  # the call after a decision is noted before it runs, in either mode

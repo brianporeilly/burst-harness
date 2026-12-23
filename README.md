@@ -599,6 +599,14 @@ better with it:
   with certainty (`if make | grep x`) is refused as in `refuse`, and counted
   (`no_line`).
 
+`advise`, `refuse` and `run` also add up the line's own `ow` waits (each
+`ow wait`, and each `ow run` that waits, by its `--timeout`: `ow`'s 9 minutes
+when none is given). Waits as long as the shell call's timeout or longer would
+be cut off before `ow` reports, so `advise` and `refuse` treat that as one more
+suggestion (`wait_over_timeout`), and `run` gives the call the time instead, up
+to 30 minutes (`lengthened`). On Claude Code a call run in the background is
+left out of this, since it returns at once.
+
 Both engines: Strands through an intervention next to the git guardrails,
 Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's
 `metrics.ow` has each decision and what the model's next shell call did (ran

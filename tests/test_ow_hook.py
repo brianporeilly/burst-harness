@@ -21,7 +21,7 @@ from .test_target_endpoint import FakeTarget
 FILTERED = "cargo test 2>&1 | tail -5"
 LOOP = "until grep -q done x.log; do sleep 5; done"
 REFUSE = {"code": "filtered_command", "why": "The pipe hides cargo's exit code.",
-          "use": "run `ow run --name test --wait -- cargo test`", "refuse": True}
+          "use": "run `ow run --name test --wait --timeout 100s -- cargo test`", "refuse": True}
 ADVISE_ONLY = {"code": "sleep_then_check", "why": "A fixed sleep.", "use": "`ow wait`", "refuse": False}
 
 # `ow suggest --json`: the filtered build refused, with a `line` unless it says NOLINE; a sleep only advised. `ow ls`:
@@ -95,15 +95,58 @@ def test_run_runs_owns_line_and_refuses_what_it_has_no_line_for():
     assert record.decide("if make | grep x; then :; fi", [REFUSE], "")[0] == "overrode"
     numbers = record.numbers()
     assert (numbers["rewritten"], numbers["refused"], numbers["overrode"], numbers["no_line"]) == (1, 2, 1, 2)
-    assert ow_policy.line_timeout("{ ow run; ow wait a; }") == 160
-    assert ow_policy.line_timeout("ow wait a ... ow wait b") == 260  # two builds: up to 100s each
+    assert ow_policy.line_timeout("{ ow run --name a -- make; ow wait a --timeout 100s; }") == 160
+    assert ow_policy.line_timeout("ow wait a --timeout 100s; ow wait b --timeout 100s") == 260  # one after another
+    assert ow_policy.line_timeout("make") == 160  # at least one build's wait
+    assert ow_policy.line_timeout("ow wait a --timeout none") == ow_policy.WAIT_MOST
+
+
+def test_the_waits_in_a_line_are_added_up_by_their_own_timeouts():
+    waits = ow_policy.waits
+    chained = ("cd x && ow run --name full --wait --timeout 110s -- cargo test 2>&1; "
+               "ow wait full --timeout 100s >/dev/null 2>&1; ow read full --max-bytes 0 | grep -E 'a|b'")
+    assert waits(chained) == 210
+    assert waits("ow run --name f --timeout 10m --wait -- cargo test | tail -3") == 600
+    assert waits("ow wait f") == ow_policy.WAIT_DEFAULT == 540  # ow's own 9 minutes
+    assert waits("ow wait f --timeout=90 && ow run --until ready --timeout 1.5m -- ./serve") == 180
+    assert waits("if ow wait f --timeout 30s; then\n  ow wait g --timeout 500ms; fi") == 30.5
+    assert waits("x=$(ow run --name f --quiet -- make) && ow wait \"$x\" --timeout 100s") == 100
+    assert waits("ow wait f --timeout none") == float("inf")
+    # Waits for nothing: a run that doesn't wait, a wait in the background, ow in text, a line that can't be read.
+    for line in ("ow run --name f -- make --timeout 900", "ow wait f --timeout 1h &", "echo ow wait f",
+                 "grep 'ow wait' x", "cargo test", "echo 'unclosed"):
+        assert waits(line) == 0, line
+
+
+def test_waits_as_long_as_the_shell_call_are_advised_refused_or_given_the_time():
+    line = "ow run --name f --wait --timeout 600s -- cargo test"
+    over = ow_policy.over_timeout(line, 120)
+    assert over is not None and over["code"] == "wait_over_timeout" and over["refuse"]
+    assert "add up to 600s" in over["why"] and "after 120s" in over["why"]
+    assert ow_policy.over_timeout(line, 900) is None
+    assert ow_policy.over_timeout("ow wait f --timeout 120s", 120) is not None  # it ends with the call: too late
+    assert ow_policy.over_timeout("ow wait f --timeout 100s", 120) is None
+
+    advised = ow_policy.Record("advise").decide(line, [], over=over)
+    assert advised[0] == "advised" and "after 120s" in advised[1]
+    refusing = ow_policy.Record("refuse")
+    action, reason = refusing.decide(line, [], over=over)
+    assert action == "refused" and reason.startswith("Not run. ") and "less than 120s" in reason
+    running = ow_policy.Record("run")
+    assert running.decide(line, [], over=over) == ("lengthened", "")
+    assert running.decide(FILTERED, [REFUSE], "{ ow run; }", over) == ("rewritten", "{ ow run; }")
+    numbers = running.numbers()
+    assert (numbers["lengthened"], numbers["rewritten"]) == (1, 1)
+    assert numbers["decisions"][0]["code"] == "wait_over_timeout"
+    for mode in ("off", "prompt"):
+        assert ow_policy.Record(mode).decide(line, [], over=over) == ("", "")
 
 
 def test_what_the_next_shell_call_did_after_a_decision_is_recorded():
     record = ow_policy.Record("refuse")
     assert record.before("ls") == ""  # nothing decided yet
     record.decide(FILTERED, [REFUSE])
-    assert record.before("cd x && ow run --name test --wait -- cargo test") == "ow"
+    assert record.before("cd x && ow run --name test --wait --timeout 100s -- cargo test") == "ow"
     assert record.before("ls") == ""  # only the first call after a decision
     record.decide(FILTERED, [REFUSE])
     assert record.before(f"  {FILTERED} ") == "same"
@@ -146,7 +189,7 @@ def test_claude_codes_hook_refuses_before_and_records_what_followed(tmp_path, fa
     log = tmp_path / "ow-log.jsonl"
     refused = _hook(log, "refuse", "pre", FILTERED)
     assert refused.returncode == 2 and refused.stderr.startswith("Not run. The pipe hides")
-    assert _hook(log, "refuse", "pre", "ow run --name test --wait -- cargo test").returncode == 0
+    assert _hook(log, "refuse", "pre", "ow run --name test --wait --timeout 100s -- cargo test").returncode == 0
     assert _hook(log, "refuse", "pre", FILTERED).returncode == 2
     assert _hook(log, "refuse", "pre", FILTERED).returncode == 0  # the third time
     assert _hook(log, "refuse", "pre", "ls", tool="Edit").returncode == 0  # not a shell call: not noted
@@ -163,7 +206,7 @@ def test_claude_codes_hook_advises_after_the_command(tmp_path, fake_ow):
     assert json.loads(after.stdout) == {"hookSpecificOutput": {
         "hookEventName": "PostToolUse",
         "additionalContext": "[harness] outwait: The pipe hides cargo's exit code. Instead: "
-                             "run `ow run --name test --wait -- cargo test`"}}
+                             "run `ow run --name test --wait --timeout 100s -- cargo test`"}}
     _hook(log, "advise", "pre", "cargo test")
     numbers = ow_policy.Record.from_lines("advise", log.read_text()).numbers()
     assert numbers["advised"] == 1 and numbers["next"]["other"] == 1
@@ -189,9 +232,9 @@ def test_claude_code_is_given_the_hook_and_the_timeout_in_its_settings():
     assert target.uploads("/tmp/burst-harness/ow-log.jsonl") == [""]
     hooks = [h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"]]
     assert hooks[1] == ("python3 /tmp/burst-harness/ow_policy.py --mode refuse --phase pre "
-                        "--log /tmp/burst-harness/ow-log.jsonl")
+                        "--log /tmp/burst-harness/ow-log.jsonl --shell-timeout 900")
     assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "900000", "BASH_MAX_TIMEOUT_MS": "900000"}
-    assert "outwait (`ow`) is installed" in refusing.rules()
+    assert "outwait (`ow`) is installed" in refusing.rules() and "(900s unless you give it one)" in refusing.rules()
 
     _, _, settings = engine(ow_hook="advise", shell_timeout=60)
     assert [h["hooks"][0]["command"].split("--phase ")[1].split()[0] for h in settings["hooks"]["PostToolUse"]] \
@@ -239,14 +282,14 @@ def test_a_strands_burst_refuses_a_filtered_build_and_records_what_the_model_did
     monkeypatch.setenv("HARNESS_OW_HOOK", "refuse")
     monkeypatch.setenv("FAKE_OW_JOBS", json.dumps([{"id": "test-1", "argv": ["cargo", "test"], "elapsed_s": 40.0}]))
     script = [{"tool": "shell", "args": {"command": "echo cargo test output | tail -5"}},
-              {"tool": "shell", "args": {"command": "ow run --name test --wait -- cargo test"}}, *PAUSE]
+              {"tool": "shell", "args": {"command": "ow run --name test --wait --timeout 100s -- cargo test"}}, *PAUSE]
     requests, result, out = _burst(tmp_path, origin, "t1", script, capsys)
     sent = json.dumps(requests)
     assert "outwait (`ow`) is installed" in sent  # the prompt's paragraph
     results = _results(requests)
     assert any("Not run. The pipe hides" in r for r in results)
     assert not any("cargo test output" in r for r in results)  # it did not run
-    assert any("ow run --name test --wait -- cargo test" in r for r in results)  # the fake ow's echo
+    assert any("ow run --name test --wait --timeout 100s -- cargo test" in r for r in results)  # the fake ow's echo
     ow = result["metrics"]["ow"]
     assert (ow["mode"], ow["refused"], ow["next"]["ow"]) == ("refuse", 1, 1)
     # The job the fake ow says is still running: recorded and stopped before the commit.
@@ -325,6 +368,48 @@ def test_a_rewritten_line_is_given_time_for_its_waits():
                                           "input": {"command": FILTERED, **({"timeout": given} if given else {})}})
         hook.before_tool_call(event).apply(event)
         assert event.tool_use["input"] == {"command": "L ow wait x", "timeout": expected}
+
+
+def test_a_call_whose_own_waits_outlast_it_is_given_the_time_in_run_and_refused_in_refuse():
+    class Target:
+        def run_shell(self, command, check=True):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")  # ow has nothing to suggest
+
+    line = "ow run --name f --wait --timeout 110s -- cargo test; ow wait f --timeout 100s"
+    for given, expected in ((None, 270), (200, 270), (300, None)):
+        hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="run"), ow_policy.Record("run"))
+        event = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1",
+                                          "input": {"command": line, **({"timeout": given} if given else {})}})
+        action = hook.before_tool_call(event)
+        if expected is None:  # 210s of waits fit in 300s
+            assert type(action).__name__ == "Proceed"
+            continue
+        action.apply(event)
+        assert event.tool_use["input"] == {"command": line, "timeout": expected}
+        assert "it was given 270s" in hook.advice["1"]
+
+    hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="refuse", shell_timeout=150), ow_policy.Record("refuse"))
+    refused = hook.before_tool_call(SimpleNamespace(tool_use={"name": "shell", "toolUseId": "2",
+                                                              "input": {"command": line}}))
+    assert type(refused).__name__ == "Deny" and "after 150s" in refused.reason
+
+
+def test_claude_codes_hook_checks_waits_against_the_calls_timeout_but_not_in_the_background(tmp_path, fake_ow):
+    log = tmp_path / "ow-log.jsonl"
+    log.write_text("")
+    line = "ow wait f --timeout 300s"
+
+    def hook(**tool_input):
+        return subprocess.run([sys.executable, ow_policy.__file__, "--mode", "refuse", "--phase", "pre",
+                               "--log", str(log), "--shell-timeout", "200"],
+                              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": line, **tool_input}}),
+                              capture_output=True, text=True)
+
+    refused = hook()
+    assert refused.returncode == 2 and "after 200s" in refused.stderr  # the default it was told of
+    assert hook(timeout=400_000).returncode == 0  # the call's own, in milliseconds
+    assert hook(timeout=100_000).returncode == 2
+    assert hook(run_in_background=True).returncode == 0  # returns at once: nothing to outlast
 
 
 def test_jobs_left_running_are_not_looked_for_with_ow_hook_off_or_without_ow():
