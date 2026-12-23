@@ -1689,6 +1689,10 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
     and drives sandboxes (default `burst-task`).
   - `ORCHESTRATOR_BURST_MEMORY`: the memory limit (default `2Gi`).
   - `ORCHESTRATOR_BURST_DEADLINE`: the longest a burst can run (default `8h`).
+  - `ORCHESTRATOR_BURST_CONFIG_MAPS`: ConfigMaps each burst's pod mounts
+    read-only, as `NAME=/path,...`, for files the harness's settings name.
+    For example, `harness-skills=/etc/burst-harness/skills` with
+    `HARNESS_SKILLS=/etc/burst-harness/skills`.
   - `ORCHESTRATOR_BURST_IMAGE`, `ORCHESTRATOR_BURST_NAMESPACE`,
     `ORCHESTRATOR_BURST_HANDOFF_URL`: by default, the orchestrator's own image,
     namespace and pod address.
