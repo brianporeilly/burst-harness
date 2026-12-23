@@ -28,7 +28,7 @@ from strands.vended_plugins.skills import AgentSkills
 from strands.vended_tools import handoff_to_user, shell
 
 from . import (agents, budget, handover, images, loops, mcp, metrics, ow_hook, ow_policy, repo_rules, resources,
-               setup_round, steering, terminal, tool_log, transcript)
+               setup_round, skills, steering, terminal, tool_log, transcript)
 from .exec_sandbox import WRITING, file_tools
 from .exec_target import ExecTarget, LocalTarget
 from .guardrails import GitGuardrails
@@ -198,6 +198,22 @@ class ChunkedWindow(SlidingWindowConversationManager):
             except Exception as err:  # noqa: BLE001 -- the note is a help; the cut stands either way
                 logger.warning("Could not add to the note at a window cut: %s", err)
         messages[at]["content"].append({"text": CUT_NOTE.format(dropped=dropped) + (f"\n\n{more}" if more else "")})
+
+
+def skill_sources(target: ExecTarget, cfg: Any) -> list[str]:
+    """Knowledge loaded on demand, so only one description line per skill sits in the prompt: your setup's
+    (skills) and the repo's own (skills_dir). Strands reads them through the target, so yours are copied there
+    unless the target is this machine."""
+    sources: list[str] = []
+    if found := skills.found(cfg):
+        if isinstance(target, LocalTarget):
+            sources += [str(skill.path) for skill in found]
+        else:
+            skills.put(target, found, skills.TARGET_DIR)
+            sources.append(skills.TARGET_DIR)
+    if cfg.skills_dir and target.is_dir(cfg.skills_dir):
+        sources.append(str(target.path(cfg.skills_dir)))
+    return sources
 
 
 CUT_NOTE = ("[harness] The conversation was cut here to stay within its window: {dropped} earlier messages were "
@@ -538,10 +554,8 @@ def build_agent(ctx: HarnessContext) -> tuple[Agent, SnapshotSessionManager]:
             preview_tokens=cfg.offload_preview_tokens,
         )
     ]
-    if cfg.skills_dir and target.is_dir(cfg.skills_dir):
-        # Optional per-repo knowledge, loaded on demand so only one description
-        # line per skill sits in the prompt.
-        plugins.append(AgentSkills(str(target.path(cfg.skills_dir))))
+    if sources := skill_sources(target, cfg):
+        plugins.append(AgentSkills(sources))
 
     doc_rel = f"{cfg.docs_dir}/{ctx.slug}.md"
     rules = repo_rules.prompt(target, cfg, ctx.context_files) + terminal.check_note(cfg)

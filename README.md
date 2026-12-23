@@ -2167,6 +2167,32 @@ With `--engine strands` only, a server on the driver's loopback may be plain
 with no gateway in between. The sandbox engines need `https://`, because the
 sandbox reaches the server through the gateway.
 
+### Skills of your own (`--skills PATH`)
+
+A skill is a directory with a `SKILL.md` (its front matter gives `name` and
+`description`) and any files it refers to. Only the description sits in the
+prompt, and the agent reads the rest when a task calls for it. A repo can carry
+its own in `.harness/skills` (`skills_dir`, Strands only). `skills` is for what
+belongs to your setup rather than to a repo: how your CI runners are labelled,
+where images are pushed, what the cluster allows.
+
+```toml
+skills = ["/etc/burst-harness/skills"]   # a folder of skills
+```
+
+- **Paths:** each entry is a skill, or a folder of them, on the driver's disk.
+  A path that isn't one stops the run before it starts. It's never a repo's
+  setting.
+- **Strands:** reads them in the target, `/tmp/burst-harness/skills`, or where
+  they are on the local target, alongside the repo's.
+- **Claude Code:** gets them as a plugin for the run (`--plugin-dir`),
+  removed afterwards.
+- **Codex:** gets them in the run's own `CODEX_HOME`. With a ChatGPT login
+  they're left out, with a warning, because Codex's shell can't read that
+  folder then.
+- **Your own config:** `~/.claude` and `~/.codex` are never touched.
+- **Size:** a skill's files are text, 1 MiB at most in all.
+
 ### Other agents: routing and delegation (`--router`, `--delegate-to`, `--agent`)
 
 Name your models once, as `[agents.NAME]` profiles in a config file (yours, a

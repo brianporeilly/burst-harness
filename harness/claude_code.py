@@ -64,7 +64,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import agents, budget, credentials, git, git_policy, mcp, models, ow_hook, ow_policy, terminal, transcript
+from . import (agents, budget, credentials, git, git_policy, mcp, models, ow_hook, ow_policy, skills, terminal,
+               transcript)
 from .agent_sandbox import label_value
 from .claude_usage import ClaudeUsage
 from .containers import MODEL_CREDENTIALS
@@ -84,6 +85,7 @@ CREDENTIAL_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AU
 TOKEN_FILE = f"{REMOTE_DIR}/model-token"
 # The MCP servers with their keys' headers, when no gateway adds them (mcp.direct()): a file, never argv.
 MCP_FILE = "mcp.json"
+SKILLS_PLUGIN = "skills-plugin"  # the `skills` setting's, as a plugin given with --plugin-dir
 OW_LOG = "ow-log.jsonl"  # ow_hook's record (ow_policy.py), written by its hook
 BASH_MAX_MS = 600_000  # Claude Code's own most for a Bash call
 HELPER_TTL_MS = 5 * 60 * 1000
@@ -162,6 +164,7 @@ class ClaudeCodeEngine(TaskOutcome):
     # ow_hook's check (ow_policy.py, run as a hook) and its record, in advise and refuse; "" otherwise.
     ow_path: str = ""
     ow_log: str = ""
+    skills_dir: str = ""  # the target's copy of your skills, as a plugin
 
     def __init__(self, ctx: HarnessContext) -> None:
         if not isinstance(ctx.target, SubprocessTarget):
@@ -217,6 +220,13 @@ class ClaudeCodeEngine(TaskOutcome):
         if getattr(self.ctx, "project", False) or getattr(self.ctx, "setup_round", False):
             self._install_project_tool()
         mcp.check_keys(cfg)
+        if found := skills.found(cfg):
+            # Your skills, as a plugin for this run only: Claude Code's own config is left as it is.
+            self.skills_dir = f"{self.dir}/{SKILLS_PLUGIN}" if self.remote else str(self.state_dir() / SKILLS_PLUGIN)
+            self.target.run_shell(f"rm -rf {shlex.quote(self.skills_dir)}", check=False, cwd="/")
+            for path, content in skills.uploads(found, self.skills_dir, plugin=True).items():
+                self._upload(path, content)
+            print(f"Skills of your own: {', '.join(skill.name for skill in found)}.")
         if mcp.direct(cfg):
             # No gateway to add the servers' keys: Claude Code sends them, from a file only its user can read.
             self.mcp_file = f"{self.dir}/{MCP_FILE}" if self.remote else str(self.state_dir() / MCP_FILE)
@@ -318,6 +328,9 @@ class ClaudeCodeEngine(TaskOutcome):
         if self.mcp_file:
             self.target.run_shell(f"rm -f {shlex.quote(self.mcp_file)}", check=False, cwd="/")
             self.mcp_file = ""
+        if self.skills_dir:
+            self.target.run_shell(f"rm -rf {shlex.quote(self.skills_dir)}", check=False, cwd="/")
+            self.skills_dir = ""
         self.target.run_shell(f"rm -f {shlex.quote(self.pid_file)}", check=False, cwd="/")
         if self.has_project_tool:
             self._count_project_records()
@@ -391,6 +404,7 @@ class ClaudeCodeEngine(TaskOutcome):
             "--settings", self.hook_settings(),
             "--append-system-prompt", self.rules() + lead if system is None else system,
             *servers,
+            *(["--plugin-dir", self.skills_dir] if self.skills_dir else []),
             *yours,
         ]
         env = f"set -a && . {shlex.quote(self.env_file)} && set +a && " if self.has_env_file else ""

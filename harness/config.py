@@ -348,6 +348,9 @@ class HarnessConfig:
     # against the repo root instead.
     state_dir: str = "~/.burst-harness"
     skills_dir: str = ".harness/skills"
+    # Skills of your own, as the driver's paths: each a skill (a directory with a SKILL.md) or a folder of them,
+    # for every engine (harness/skills.py). For what belongs to your setup, not a repo: never a repo's setting.
+    skills: tuple[str, ...] = ()
     # The repo's own instructions for agents, added to the agent's prompt (repo_rules.py): the first of these
     # files the repo has, at its root. Empty: none read.
     repo_instructions: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")

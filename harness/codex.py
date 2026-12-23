@@ -12,7 +12,7 @@ import uuid
 from pathlib import PurePosixPath
 from typing import Any
 
-from . import budget, codex_auth, credentials, mcp, transcript
+from . import budget, codex_auth, credentials, mcp, skills, transcript
 from .config import HarnessConfig
 from .context import HarnessContext
 from .exec_target import LocalTarget, SubprocessTarget
@@ -134,6 +134,16 @@ class CodexProcess:
                 raise CodexError(f"Set {API_KEY} for unattended Codex runs.")
             self.key = key
         self._upload(f"{self.dir}/config.toml", self._settings())
+        if found := skills.found(cfg):
+            if self.subscription:
+                # Codex's shell can't read its CODEX_HOME then (the login is there), so a skill's files can't be read.
+                print(f"! Skills of your own are not given to Codex with a ChatGPT login: "
+                      f"{', '.join(skill.name for skill in found)} left out.", file=sys.stderr)
+            else:
+                # In this run's CODEX_HOME, removed with it: never your ~/.codex.
+                for path, content in skills.uploads(found, f"{self.dir}/skills", plugin=False).items():
+                    self._upload(path, content)
+                print(f"Skills of your own: {', '.join(skill.name for skill in found)}.")
 
     def _settings(self) -> str:
         """The run's config.toml: its MCP servers and, for a subscription, the permissions guarding the login.
