@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.88.0 (2026-12-23)
+
+### Features
+
+- **agent**: Ow_hook checks the line's own ow waits against the shell call's timeout
+  ([#118](https://github.com/brianporeilly/burst-harness/pull/118),
+  [`da782fa`](https://github.com/brianporeilly/burst-harness/commit/da782fa667d18364647b2f7cfa67a83498dcd4df))
+
+
 ## v0.87.0 (2026-12-23)
 
 ### Features
