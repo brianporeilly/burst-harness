@@ -1,0 +1,296 @@
+"""ow_hook and shell_timeout: outwait's `ow suggest` on the agent's shell commands (ow_policy.py, ow_hook.py), with a
+fake `ow` standing in for outwait."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from harness import cli, ow_hook, ow_policy
+from harness.config import HarnessConfig
+
+from . import fake_llama
+from .conftest import git
+from .test_agents import llama  # noqa: F401 -- the fixture
+from .test_target_endpoint import FakeTarget
+
+FILTERED = "cargo test 2>&1 | tail -5"
+LOOP = "until grep -q done x.log; do sleep 5; done"
+REFUSE = {"code": "filtered_command", "why": "The pipe hides cargo's exit code.",
+          "use": "run `ow run --name test --wait -- cargo test`", "refuse": True}
+ADVISE_ONLY = {"code": "sleep_then_check", "why": "A fixed sleep.", "use": "`ow wait`", "refuse": False}
+
+# `ow suggest --json`: the filtered build refused, a sleep only advised. `ow ls`: the jobs in $FAKE_OW_JOBS.
+# `ow kill`: noted in $FAKE_OW_LOG. Anything else (ow run, ow wait): prints its arguments.
+FAKE_OW = r'''#!PYTHON
+import json, os, sys
+args = sys.argv[1:]
+if os.environ.get("FAKE_OW_LOG"):
+    with open(os.environ["FAKE_OW_LOG"], "a") as log:
+        log.write(json.dumps(args) + "\n")
+if args[:2] == ["suggest", "--json"]:
+    line = args[-1]
+    found = []
+    if "| tail" in line:
+        found.append(REFUSE)
+    if line.startswith("sleep"):
+        found.append(ADVISE_ONLY)
+    print(json.dumps({"suggestions": found}))
+    sys.exit(1 if found else 0)
+if args[:1] == ["ls"]:
+    print(json.dumps({"v": 1, "jobs": json.loads(os.environ.get("FAKE_OW_JOBS", "[]")), "more": 0}))
+    sys.exit(0)
+print("ow", *args)
+'''.replace("REFUSE", repr(REFUSE)).replace("ADVISE_ONLY", repr(ADVISE_ONLY))
+
+
+@pytest.fixture
+def fake_ow(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "ow-bin"
+    bin_dir.mkdir()
+    script = bin_dir / "ow"
+    script.write_text(FAKE_OW.replace("PYTHON", sys.executable))
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "ow.log"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_OW_LOG", str(log))
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+# --- the policy ---------------------------------------------------------------------------------------------------
+
+
+def test_refuse_refuses_only_what_ow_can_replace_and_lets_the_third_try_through():
+    record = ow_policy.Record("refuse")
+    assert record.decide("sleep 30; tail x.log", [ADVISE_ONLY]) == ("", "")  # nothing ow can do exactly
+    action, text = record.decide(FILTERED, [REFUSE])
+    assert action == "refused" and text.startswith("Not run. The pipe hides") and "ow run --name test" in text
+    assert record.decide(FILTERED, [REFUSE])[0] == "refused"
+    assert record.decide(FILTERED, [REFUSE]) == ("overrode", "")  # the third time: let through, and noted
+    assert record.decide("make test | tail", [REFUSE])[0] == "refused"  # another line is counted afresh
+
+
+def test_advise_advises_on_everything_ow_flags_and_off_and_prompt_do_nothing():
+    record = ow_policy.Record("advise")
+    action, text = record.decide("sleep 30; tail x.log", [ADVISE_ONLY])
+    assert action == "advised" and text == "[harness] outwait: A fixed sleep. Instead: `ow wait`"
+    for mode in ("off", "prompt"):
+        assert ow_policy.Record(mode).decide(FILTERED, [REFUSE]) == ("", "")
+
+
+def test_what_the_next_shell_call_did_after_a_decision_is_recorded():
+    record = ow_policy.Record("refuse")
+    assert record.before("ls") == ""  # nothing decided yet
+    record.decide(FILTERED, [REFUSE])
+    assert record.before("cd x && ow run --name test --wait -- cargo test") == "ow"
+    assert record.before("ls") == ""  # only the first call after a decision
+    record.decide(FILTERED, [REFUSE])
+    assert record.before(f"  {FILTERED} ") == "same"
+    record.decide(FILTERED, [REFUSE])  # overrode
+    assert record.before("cargo test > t.log 2>&1; tail -5 t.log") == "other"
+    numbers = record.numbers()
+    assert {k: numbers[k] for k in ("mode", "advised", "refused", "overrode")} == {
+        "mode": "refuse", "advised": 0, "refused": 2, "overrode": 1}
+    assert numbers["next"] == {"ow": 1, "same": 1, "other": 1}
+    assert numbers["decisions"][0] == {"action": "refused", "code": "filtered_command", "command": FILTERED,
+                                       "next": "ow"}
+    assert ow_policy.next_kind("echo now; ow wait test", "x") == "ow"
+    assert ow_policy.next_kind("cat flow wait", "x") == "other"  # not ow
+
+
+def test_a_check_that_cannot_be_made_finds_nothing():
+    assert ow_policy.suggestions(lambda shell: (127, ""), FILTERED) == []  # no ow
+    assert ow_policy.suggestions(lambda shell: (0, ""), "ls") == []
+    assert ow_policy.suggestions(lambda shell: (1, "not json"), FILTERED) == []
+    asked = []
+    found = ow_policy.suggestions(lambda shell: (asked.append(shell), (1, json.dumps({"suggestions": [REFUSE]})))[1],
+                                  "echo 'a b'")
+    assert found == [REFUSE] and asked == ["ow suggest --json -- 'echo '\"'\"'a b'\"'\"''"]
+    with pytest.raises(ValueError, match="ow_hook must be one of"):
+        ow_policy.check_mode("block")
+
+
+# --- Claude Code's hook: this file, run as a script ----------------------------------------------------------------
+
+
+def _hook(log, mode, phase, command, tool="Bash"):
+    return subprocess.run([sys.executable, ow_policy.__file__, "--mode", mode, "--phase", phase, "--log", str(log)],
+                          input=json.dumps({"tool_name": tool, "tool_input": {"command": command}}),
+                          capture_output=True, text=True)
+
+
+def test_claude_codes_hook_refuses_before_and_records_what_followed(tmp_path, fake_ow):
+    log = tmp_path / "ow-log.jsonl"
+    refused = _hook(log, "refuse", "pre", FILTERED)
+    assert refused.returncode == 2 and refused.stderr.startswith("Not run. The pipe hides")
+    assert _hook(log, "refuse", "pre", "ow run --name test --wait -- cargo test").returncode == 0
+    assert _hook(log, "refuse", "pre", FILTERED).returncode == 2
+    assert _hook(log, "refuse", "pre", FILTERED).returncode == 0  # the third time
+    assert _hook(log, "refuse", "pre", "ls", tool="Edit").returncode == 0  # not a shell call: not noted
+    numbers = ow_policy.Record.from_lines("refuse", log.read_text()).numbers()
+    assert (numbers["refused"], numbers["overrode"]) == (2, 1)
+    assert numbers["next"] == {"ow": 1, "same": 1, "other": 0}
+
+
+def test_claude_codes_hook_advises_after_the_command(tmp_path, fake_ow):
+    log = tmp_path / "ow-log.jsonl"
+    assert _hook(log, "advise", "pre", FILTERED).stdout == ""  # before: only noted
+    after = _hook(log, "advise", "post", FILTERED)
+    assert after.returncode == 0
+    assert json.loads(after.stdout) == {"hookSpecificOutput": {
+        "hookEventName": "PostToolUse",
+        "additionalContext": "[harness] outwait: The pipe hides cargo's exit code. Instead: "
+                             "run `ow run --name test --wait -- cargo test`"}}
+    _hook(log, "advise", "pre", "cargo test")
+    numbers = ow_policy.Record.from_lines("advise", log.read_text()).numbers()
+    assert numbers["advised"] == 1 and numbers["next"]["other"] == 1
+
+
+def test_claude_code_is_given_the_hook_and_the_timeout_in_its_settings():
+    from harness.claude_code import ClaudeCodeEngine
+    from harness.context import HarnessContext
+
+    def engine(**settings):
+        target = FakeTarget(repo="/workspace/repo")
+        cfg = HarnessConfig(engine="claude-code", **settings)
+        found = ClaudeCodeEngine(HarnessContext(target=target, cfg=cfg, slug="t", branch="harness/t", state_key=""))
+        found.prepare()
+        return found, target, json.loads(found.hook_settings())
+
+    plain, _, settings = engine()
+    assert list(settings["hooks"]) == ["PreToolUse"] and len(settings["hooks"]["PreToolUse"]) == 1
+    assert "env" not in settings and not plain.ow_path
+
+    refusing, target, settings = engine(ow_hook="refuse", shell_timeout=900)
+    assert target.uploads("/tmp/burst-harness/ow_policy.py") == [open(ow_policy.__file__).read()]
+    assert target.uploads("/tmp/burst-harness/ow-log.jsonl") == [""]
+    hooks = [h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"]]
+    assert hooks[1] == ("python3 /tmp/burst-harness/ow_policy.py --mode refuse --phase pre "
+                        "--log /tmp/burst-harness/ow-log.jsonl")
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "900000", "BASH_MAX_TIMEOUT_MS": "900000"}
+    assert "outwait (`ow`) is installed" in refusing.rules()
+
+    _, _, settings = engine(ow_hook="advise", shell_timeout=60)
+    assert [h["hooks"][0]["command"].split("--phase ")[1].split()[0] for h in settings["hooks"]["PostToolUse"]] \
+        == ["post"]
+    assert "--mode advise --phase pre" in settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "600000"}
+
+    prompted, _, settings = engine(ow_hook="prompt")
+    assert len(settings["hooks"]["PreToolUse"]) == 1 and "outwait (`ow`) is installed" in prompted.rules()
+    assert "outwait" not in plain.rules()
+
+
+# --- the Strands engine, a burst at a time -------------------------------------------------------------------------
+
+
+def _burst(tmp_path, origin, name, script, capsys):
+    server, requests = fake_llama.serve(script)
+    try:
+        work = tmp_path / name
+        git(tmp_path, "clone", "-q", str(origin), str(work))
+        cli.main(["--provider", "llamacpp", "--base-url", f"http://127.0.0.1:{server.server_port}",
+                  "--repo", str(work), "start", name, "--task", "Build it."])
+        out = capsys.readouterr().out
+        return requests, json.loads(out.split("HARNESS_RESULT ", 1)[1].splitlines()[0]), out
+    finally:
+        server.shutdown()
+
+
+def _results(requests):
+    """Every tool result the model was sent, in order."""
+    return [json.dumps(block) for request in requests for message in request.get("messages", [])
+            if message.get("role") == "tool" for block in [message.get("content")]]
+
+
+PAUSE = [{"tool": "pause_for_review", "args": {"summary": "s", "next_step": "n"}}, {"text": "Paused."}]
+
+
+def test_a_strands_burst_refuses_a_filtered_build_and_records_what_the_model_did(
+        tmp_path, origin, fake_ow, monkeypatch, capsys):
+    monkeypatch.setenv("HARNESS_OW_HOOK", "refuse")
+    monkeypatch.setenv("FAKE_OW_JOBS", json.dumps([{"id": "test-1", "argv": ["cargo", "test"], "elapsed_s": 40.0}]))
+    script = [{"tool": "shell", "args": {"command": "echo cargo test output | tail -5"}},
+              {"tool": "shell", "args": {"command": "ow run --name test --wait -- cargo test"}}, *PAUSE]
+    requests, result, out = _burst(tmp_path, origin, "t1", script, capsys)
+    sent = json.dumps(requests)
+    assert "outwait (`ow`) is installed" in sent  # the prompt's paragraph
+    results = _results(requests)
+    assert any("Not run. The pipe hides" in r for r in results)
+    assert not any("cargo test output" in r for r in results)  # it did not run
+    assert any("ow run --name test --wait -- cargo test" in r for r in results)  # the fake ow's echo
+    ow = result["metrics"]["ow"]
+    assert (ow["mode"], ow["refused"], ow["next"]["ow"]) == ("refuse", 1, 1)
+    # The job the fake ow says is still running: recorded and stopped before the commit.
+    assert ow["left_running"] == [{"id": "test-1", "argv": "cargo test", "seconds": 40.0, "stopped": True}]
+    assert ["kill", "test-1", "--grace", "5s"] in fake_ow()
+    assert "Stopped 1 ow job(s) left running: test-1." in out
+    assert result["metrics"]["shell_timeouts"] == {"count": 0, "seconds": 0}
+
+
+def test_a_strands_burst_advises_after_a_command_runs(tmp_path, origin, fake_ow, monkeypatch, capsys):
+    monkeypatch.setenv("HARNESS_OW_HOOK", "advise")
+    script = [{"tool": "shell", "args": {"command": "echo cargo test output | tail -5"}}, *PAUSE]
+    requests, result, _ = _burst(tmp_path, origin, "t1", script, capsys)
+    advised = [r for r in _results(requests) if "cargo test output" in r]
+    assert advised and "[harness] outwait: The pipe hides" in advised[0]  # it ran, with the advice after
+    assert result["metrics"]["ow"]["advised"] == 1 and result["metrics"]["ow"]["left_running"] == []
+
+
+def test_with_ow_hook_off_nothing_is_asked_and_a_shell_timeout_is_counted(
+        tmp_path, origin, fake_ow, monkeypatch, capsys):
+    monkeypatch.setenv("HARNESS_SHELL_TIMEOUT", "1")
+    script = [{"tool": "shell", "args": {"command": "sleep 5"}},
+              {"tool": "shell", "args": {"command": "echo x | tail -1"}}, *PAUSE]
+    requests, result, _ = _burst(tmp_path, origin, "t1", script, capsys)
+    sent = json.dumps(requests)
+    assert "stops a command after 1 seconds" in sent and "outwait" not in sent
+    assert any("timed out after 1" in r for r in _results(requests))
+    assert result["metrics"]["shell_timeouts"] == {"count": 1, "seconds": 1.0}
+    assert result["metrics"]["ow"] is None
+    assert fake_ow() == []  # never asked: no check, and no jobs looked for
+
+
+# --- the Strands adapter, alone --------------------------------------------------------------------------------------
+
+
+def test_a_timeout_the_model_gave_is_kept_and_a_check_that_fails_lets_the_line_run():
+    class Target:
+        def run_shell(self, command, check=True):
+            return SimpleNamespace(returncode=127, stdout="", stderr="ow: not found")
+
+    hook = ow_hook.OwHook(Target(), HarnessConfig(shell_timeout=900, ow_hook="refuse"),
+                          ow_policy.Record("refuse"))
+    given = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1",
+                                      "input": {"command": FILTERED, "timeout": 30}})
+    assert type(hook.before_tool_call(given)).__name__ == "Proceed"  # no ow: runs, with its own timeout
+    none = SimpleNamespace(tool_use={"name": "sandbox_shell", "toolUseId": "2", "input": {"command": "make"}})
+    action = hook.before_tool_call(none)
+    action.apply(none)
+    assert none.tool_use["input"]["timeout"] == 900
+    other = SimpleNamespace(tool_use={"name": "file_read", "toolUseId": "3", "input": {"path": "x"}})
+    assert type(hook.before_tool_call(other)).__name__ == "Proceed"
+
+
+def test_jobs_left_running_are_not_looked_for_with_ow_hook_off_or_without_ow():
+    calls = []
+
+    class Target:
+        def __init__(self, out):
+            self.out = out
+
+        def run_shell(self, command, check=True):
+            calls.append(command)
+            return SimpleNamespace(returncode=0, stdout=self.out, stderr="")
+
+    off = SimpleNamespace(cfg=HarnessConfig(), target=Target(""), ow=None)
+    ow_hook.stop_jobs(off)
+    assert calls == [] and off.ow is None
+    without = SimpleNamespace(cfg=HarnessConfig(ow_hook="prompt"), target=Target(""), ow=None)
+    ow_hook.stop_jobs(without)  # `command -v ow` failed: the shell printed nothing
+    assert len(calls) == 1 and without.ow is None
+    assert ow_hook.numbers(without, timeouts_known=False) == {"ow": None, "shell_timeouts": None}

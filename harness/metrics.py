@@ -25,6 +25,11 @@
   criteria             a project's current milestone at the end: {ticked, total} Accept items; None elsewhere
   records              what the burst recorded through the harness's tools: {progress, decisions, plan_changes,
                        backlog, ticks}, each a count (docs/project-layout.md)
+  shell_timeouts       shell calls that ran out of time: {count, seconds} (the seconds each was allowed, summed); None
+                       for an engine whose shell calls the harness doesn't see (Claude Code, Codex)
+  ow                   ow_hook's checks (ow_policy.py): {mode, advised, refused, overrode, next: {ow, same, other},
+                       decisions: [{action, code, command, next}], left_running: [{id, argv, seconds, stopped}]};
+                       None when ow_hook is off and no ow job was left running
 
 What is not known for an engine (Claude Code reports no timings) is null, never a guess. Nothing here is a
 setting's value or a secret: `config` (cli._result_line) names the --config layers and a hash of the settings.
@@ -171,9 +176,11 @@ def add(total: dict[str, Any] | None, more: dict[str, Any]) -> dict[str, Any]:
 def burst(lead: dict[str, Any] | None, delegated: dict[str, dict[str, Any]], *, seconds: float, fixups: int,
           handoffs: int, checks: dict[str, int] | None = None,
           setup: dict[str, Any] | None = None, review: dict[str, Any] | None = None,
-          criteria: dict[str, int] | None = None, records: dict[str, int] | None = None) -> dict[str, Any]:
+          criteria: dict[str, int] | None = None, records: dict[str, int] | None = None,
+          ow: dict[str, Any] | None = None) -> dict[str, Any]:
     """`metrics` for a run: the lead's numbers (None when the engine recorded none), its wall time and loop
-    counts, and the cost of the lead and its delegates together."""
+    counts, and the cost of the lead and its delegates together. `ow`: ow_hook.numbers()'s `ow` and
+    `shell_timeouts`."""
     lead = lead or {}
     standard = ("model_seconds", "tool_seconds", "model_calls", "tool_calls", "tool_errors", "tokens",
                 "peak_prompt_tokens", *COUNTERS)
@@ -193,6 +200,8 @@ def burst(lead: dict[str, Any] | None, delegated: dict[str, dict[str, Any]], *, 
         "review": {"by": review["by"], "outcome": review["outcome"]} if review else None,
         "criteria": criteria,
         "records": {kind: (records or {}).get(kind, 0) for kind in RECORDS},
+        "shell_timeouts": (ow or {}).get("shell_timeouts"),
+        "ow": (ow or {}).get("ow"),
         # What only an engine reports (Claude Code's: per model, the plan; claude_usage.py), as it reports it.
         **{key: value for key, value in lead.items() if key not in standard and key != "cost_usd"},
     }
@@ -219,4 +228,5 @@ SHAPING = frozenset({
     "check_command", "check_timeout", "setup_command", "setup_timeout",
     "review_with", "review_max_minutes", "review_max_calls",
     "loop_warn", "loop_stop", "repeat_notice", "record_nudge_calls", "record_send_back", "docs_style",
+    "shell_timeout", "ow_hook",
 })

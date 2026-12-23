@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
-from . import budget, git, project, repo_commands, review, setup_round, state, steering
+from . import budget, git, ow_hook, project, repo_commands, review, setup_round, state, steering
 from .context import HarnessContext
 
 # How much of a failed check's output goes back to the model: its end, where test runners sum up.
@@ -81,8 +81,13 @@ def update_doc(ctx: HarnessContext, **updates: str | None) -> str:
 
 
 def _wrap_up(ctx: HarnessContext, message: str) -> list[str]:
-    """Commit everything outstanding and push, so nothing is stranded."""
+    """Commit everything outstanding and push, so nothing is stranded. An ow job still running is stopped first
+    (ow_hook.stop_jobs), so nothing goes on writing into the worktree."""
     cfg = ctx.cfg
+    try:
+        ow_hook.stop_jobs(ctx)
+    except Exception as err:  # noqa: BLE001 -- the commit matters more than the jobs' record
+        print(f"! Could not check for ow jobs left running: {type(err).__name__}: {err}")
     steps = [git.commit_all(ctx.target, message, name=cfg.git_user_name, email=cfg.git_user_email)]
     if cfg.auto_push:
         try:

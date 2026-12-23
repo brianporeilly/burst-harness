@@ -32,7 +32,7 @@ RESULT_KEYS = {"slug", "branch", "state", "pr", "engine", "target", "kept", "mod
                "said", "context_files", "fallback", "project", "metrics", "config", "transcript"}
 METRIC_KEYS = {"schema", "seconds", "model_seconds", "tool_seconds", "model_calls", "tool_calls", "tool_errors",
                "tokens", "peak_prompt_tokens", "cut_off", "window_drops", "window_cuts", "repeats", "cycles", "model_retries", "lost_server", "cost_usd",
-               "fixups", "handoffs", "checks", "setup", "review", "criteria", "records"}
+               "fixups", "handoffs", "checks", "setup", "review", "criteria", "records", "shell_timeouts", "ow"}
 
 
 def _burst(tmp_path, name, lead, helper, reviewer, capsys):
@@ -76,9 +76,11 @@ def test_a_tiny_task_finishes_with_every_number_filled_in(smoke):
 
     numbers = result["metrics"]
     assert set(numbers) == METRIC_KEYS and numbers["schema"] == metrics.METRICS_SCHEMA
-    # A Strands burst on llama.cpp knows all of it: nothing is left null, but a project's criteria (this isn't one).
-    assert all(value is not None for key, value in numbers.items() if key != "criteria"), numbers
+    # A Strands burst on llama.cpp knows all of it: nothing is left null, but a project's criteria (this isn't one)
+    # and ow_hook's record (it is off).
+    assert all(value is not None for key, value in numbers.items() if key not in ("criteria", "ow")), numbers
     assert numbers["criteria"] is None and result["project"] is None
+    assert numbers["ow"] is None and numbers["shell_timeouts"] == {"count": 0, "seconds": 0}
     assert numbers["records"] == {"progress": 0, "decisions": 0, "plan_changes": 0, "backlog": 0, "ticks": 0}
     assert numbers["model_calls"] == len(LEAD) - 1  # the last turn's "Done." is never asked for: finishing ended it
     assert numbers["tool_calls"] == 3 and numbers["tool_errors"] == 0

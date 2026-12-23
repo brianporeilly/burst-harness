@@ -17,7 +17,7 @@ WORKFLOW = (ROOT / ".github" / "workflows" / "images.yml").read_text()
 
 def test_a_build_with_no_target_is_still_the_plain_sandbox():
     stages = re.findall(r"^FROM (\S+)(?: AS (\S+))?$", CONTAINERFILE, re.MULTILINE)
-    assert stages[0] == ("registry.fedoraproject.org/fedora:44", "sandbox")
+    assert ("registry.fedoraproject.org/fedora:44", "sandbox") in stages
     assert ("sandbox", "dotnet") in stages and ("sandbox", "flutter") in stages
     assert stages[-1] == ("sandbox", "")  # the last stage is what a build without --target makes
 
@@ -140,3 +140,10 @@ def test_gradle_is_left_alone_without_a_java_or_a_proxy(tmp_path):
     assert not (tmp_path / "home" / ".gradle").exists()
     assert _init(tmp_path, https_proxy="http://10.0.0.1:3128").returncode == 0  # the lower-case spelling
     assert "systemProp.https.proxyPort=3128" in (tmp_path / "home" / ".gradle" / "gradle.properties").read_text()
+
+
+def test_ow_is_built_from_a_pinned_commit_and_only_its_binary_kept():
+    """outwait has no release yet: a stage of its own builds it, and the sandbox copies just `ow` (ow_hook)."""
+    assert re.search(r"^ARG OUTWAIT_COMMIT=[0-9a-f]{40}$", CONTAINERFILE, re.MULTILINE)
+    sandbox = CONTAINERFILE.split("AS sandbox\n", 1)[1].split("\nFROM ", 1)[0]
+    assert "COPY --from=outwait /opt/outwait/bin/ow /usr/local/bin/ow" in sandbox
