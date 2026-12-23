@@ -15,6 +15,11 @@ outwait (`ow`, in the sandbox images) runs long commands as jobs that keep their
            and the result says so. Strands only. A refused line with no `line` (ow can't replace it with
            certainty: `if make | grep x`, inside `bash -c '...'`) is refused as in refuse, and counted (`no_line`)
 
+The checked modes also look at the line's own ow waits (waits()): `ow wait`, and `ow run` that waits, each up to
+its `--timeout` (ow's 9 minutes when not given). When they add up to the shell call's timeout or more, the call
+is cut off before ow can report, so advise and refuse treat that as a suggestion of their own
+(`wait_over_timeout`), and run gives the call the time instead (`lengthened`).
+
 What each check decided, and what the model's next shell call did after it (ran ow, ran the same line again,
 something else), is recorded for HARNESS_RESULT's `metrics.ow` (numbers()), so an A/B of the modes needs no
 transcript reading. A check that fails (no ow in the target, bad JSON) lets the line run: this is an
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -40,6 +46,8 @@ MODES = ("off", "prompt", "advise", "refuse", "run")
 CHECKED = ("advise", "refuse", "run")
 WAIT_SECONDS = 100  # each `ow wait` in a `line` waits this long at most
 WAIT_MARGIN = 60  # and the rest of the line this long, for its shell call's timeout
+WAIT_DEFAULT = 540  # ow's own --timeout when none is given: 9 minutes
+WAIT_MOST = 1800  # run: the longest timeout given to a shell call for its waits
 OVERRIDE_AT = 3  # the time the same refused line is let through
 DECISIONS_KEPT = 100  # in numbers(): the first this many, each command cut to COMMAND_CHARS
 COMMAND_CHARS = 200
@@ -68,14 +76,86 @@ def suggestions(run: Callable[[str], tuple[int, str]], command: str) -> tuple[li
     return [s for s in found if isinstance(s, dict)], line if isinstance(line, str) else ""
 
 
+# Where a simple command ends, and the words after which one starts.
+SEPARATORS = frozenset({";", ";;", "&", "&&", "|", "||", "|&", "(", ")"})
+STARTS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "while", "until", "do", "time"})
+RUN_WAITS = frozenset({"--wait", "--until", "--fail-on", "--stall"})  # an `ow run` with one of these waits
+
+
+def _seconds(text: str) -> float | None:
+    """ow's duration (500ms, 10s, 2m, 1h, 7d, or a bare number of seconds; `none`: no limit), in seconds."""
+    if text == "none":
+        return math.inf
+    found = re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)(ms|s|m|h|d)?", text)
+    if not found:
+        return None
+    return float(found.group(1)) * {"ms": 0.001, "s": 1, None: 1, "m": 60, "h": 3600, "d": 86400}[found.group(2)]
+
+
+def _timeout(options: list[str]) -> float:
+    for i, option in enumerate(options):
+        value = option[len("--timeout="):] if option.startswith("--timeout=") else (
+            options[i + 1] if option == "--timeout" and i + 1 < len(options) else None)
+        if value is not None and (seconds := _seconds(value)) is not None:
+            return seconds
+    return WAIT_DEFAULT
+
+
+def waits(command: str) -> float:
+    """The seconds a shell line's ow waits can take, one after another: each `ow wait`, and each `ow run` that
+    waits (--wait, --until, --fail-on, --stall), up to its --timeout (ow's 9 minutes when none is given; `none`
+    is no limit). One sent to the background (`&`) waits for nothing. 0 for a line that can't be read."""
+    try:
+        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return 0
+    total, i, start = 0.0, 0, True
+    while i < len(tokens):
+        if start and tokens[i] == "ow" and i + 1 < len(tokens) and tokens[i + 1] in ("run", "wait"):
+            end = i + 2
+            while end < len(tokens) and tokens[end] not in SEPARATORS:
+                end += 1
+            words = tokens[i + 2:end]
+            options = words[:words.index("--")] if "--" in words else words
+            waiting = tokens[i + 1] == "wait" or any(o.split("=")[0] in RUN_WAITS for o in options)
+            if waiting and not (end < len(tokens) and tokens[end] == "&"):
+                total += _timeout(options)
+            i = end
+            continue
+        start = tokens[i] in SEPARATORS or tokens[i] in STARTS
+        i += 1
+    return total
+
+
+def over_timeout(command: str, timeout: float) -> dict[str, Any] | None:
+    """The harness's own suggestion, ow's shape, when a line's ow waits could outlast its shell call."""
+    seconds = waits(command)
+    if seconds < timeout:
+        return None
+    took = "have no limit" if math.isinf(seconds) else f"add up to {seconds:g}s"
+    return {"code": "wait_over_timeout", "refuse": True,
+            "why": f"The ow waits in this line {took}, and this shell call is cut off after {timeout:g}s: what "
+                   "ow would have reported is lost then (the job goes on).",
+            "use": f"`--timeout` values that add up to less than {timeout:g}s in one call, and `ow wait NAME "
+                   "--timeout 100s` in the next call while the job goes on"}
+
+
 def line_timeout(line: str) -> int:
-    """The seconds a `line`'s shell call needs: each of its waits, and some for the rest."""
-    return WAIT_SECONDS * max(1, line.count("ow wait ")) + WAIT_MARGIN
+    """The seconds a line's shell call needs, at most WAIT_MOST: its waits (at least one of WAIT_SECONDS), and
+    some for the rest."""
+    return int(min(max(waits(line), WAIT_SECONDS) + WAIT_MARGIN, WAIT_MOST))
+
+
+def lengthened(timeout: int) -> str:
+    return (f"[harness] outwait: this call's ow waits were longer than its timeout, so it was given {timeout}s. "
+            "Keep the waits in one call under its timeout, and `ow wait NAME --timeout 100s` again in the next call.")
 
 
 def ran_as(line: str) -> str:
     return (f"[harness] outwait: this ran as `{line}`: the build as an ow job, with your filters over its output "
-            "and its exit code. `ow wait NAME` waits for a job still running, `ow read NAME` shows its output.")
+            "and its exit code. `ow wait NAME --timeout 100s` waits for a job still running, `ow read NAME` shows its output.")
 
 
 def advice(found: list[dict[str, Any]]) -> str:
@@ -136,13 +216,19 @@ class Record:
         self.followed(kind)
         return kind
 
-    def decide(self, command: str, found: list[dict[str, Any]], line: str = "") -> tuple[str, str]:
-        """In this mode, for this line, ow's suggestions and its `line`: the action ("", advised, refused,
-        overrode, rewritten) and its text (the advice, the refusal's reason, or the line to run)."""
-        if self.mode == "advise" and found:
+    def decide(self, command: str, found: list[dict[str, Any]], line: str = "",
+               over: dict[str, Any] | None = None) -> tuple[str, str]:
+        """In this mode, for this line, ow's suggestions and its `line`, and over_timeout()'s: the action ("",
+        advised, refused, overrode, rewritten, lengthened) and its text (the advice, the refusal's reason, or
+        the line to run)."""
+        if self.mode == "advise" and (found := [*found, *([over] if over else [])]):
             self._add("advised", found, command)
             return "advised", advice(found)
         refusing = [s for s in found if s.get("refuse")]
+        if self.mode == "run" and over and not refusing:
+            self._add("lengthened", [over], command)
+            return "lengthened", ""
+        refusing += [over] if over and self.mode == "refuse" else []
         if self.mode not in ("refuse", "run") or not refusing:
             return "", ""
         if self.mode == "run" and line:
@@ -162,7 +248,7 @@ class Record:
     def numbers(self) -> dict[str, Any]:
         """HARNESS_RESULT's metrics.ow."""
         count = {action: sum(1 for d in self.decisions if d["action"] == action)
-                 for action in ("advised", "refused", "overrode", "rewritten")}
+                 for action in ("advised", "refused", "overrode", "rewritten", "lengthened")}
         return {
             "mode": self.mode,
             **count,
@@ -191,10 +277,16 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     parser.add_argument("--mode", required=True, choices=("advise", "refuse"))
     parser.add_argument("--phase", required=True, choices=("pre", "post"))
     parser.add_argument("--log", required=True)
+    parser.add_argument("--shell-timeout", type=int, default=120)  # the Bash call's timeout when it gives none
     args = parser.parse_args(argv)
     try:
         event = json.load(sys.stdin)
-        command = (event.get("tool_input") or {}).get("command", "") if event.get("tool_name") == "Bash" else ""
+        tool_input = (event.get("tool_input") or {}) if event.get("tool_name") == "Bash" else {}
+        command = tool_input.get("command", "")
+        given = tool_input.get("timeout")  # milliseconds
+        timeout = given / 1000 if isinstance(given, (int, float)) and given > 0 else args.shell_timeout
+        # In the background, the call returns at once: its waits outlast nothing.
+        over = None if tool_input.get("run_in_background") else over_timeout(str(command), timeout)
     except (ValueError, AttributeError):
         return 0
     if not isinstance(command, str) or not command.strip():
@@ -208,7 +300,7 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     if args.phase == "pre" and (kind := record.before(command)):
         new.append({"next": kind})
     checked = args.mode == "refuse" and args.phase == "pre" or args.mode == "advise" and args.phase == "post"
-    action, text = record.decide(command, suggestions(run, command)[0]) if checked else ("", "")
+    action, text = record.decide(command, suggestions(run, command)[0], over=over) if checked else ("", "")
     if action:
         last = record.decisions[-1]
         new.append({"action": last["action"], "code": last["code"], "command": last["command"]})
