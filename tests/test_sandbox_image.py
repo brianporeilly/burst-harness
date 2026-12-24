@@ -147,3 +147,12 @@ def test_ow_is_built_from_a_pinned_commit_and_only_its_binary_kept():
     assert re.search(r"^ARG OUTWAIT_COMMIT=[0-9a-f]{40}$", CONTAINERFILE, re.MULTILINE)
     sandbox = CONTAINERFILE.split("AS sandbox\n", 1)[1].split("\nFROM ", 1)[0]
     assert "COPY --from=outwait /opt/outwait/bin/ow /usr/local/bin/ow" in sandbox
+
+
+def test_the_sandboxs_pid_1_is_an_init_that_reaps():
+    # ow's job supervisors are handed to PID 1 when their parent exits; unreaped, each kept a keyring until execs failed.
+    entrypoints = re.findall(r"^ENTRYPOINT (.+)$", CONTAINERFILE, re.MULTILINE)
+    assert entrypoints == ['["/usr/libexec/catatonit/catatonit", "--", "burst-sandbox-init", "--"]']  # every target's
+    packages = CONTAINERFILE.split("FROM registry.fedoraproject.org/fedora:44 AS sandbox")[1].split("&& dnf clean all")[0]
+    assert re.search(r"\scatatonit\s", packages)
+    assert re.search(r'^CMD \["sleep", "infinity"\]$', CONTAINERFILE, re.MULTILINE)
