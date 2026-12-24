@@ -3,6 +3,7 @@ import json
 import shutil
 import ssl
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -361,3 +362,18 @@ def test_a_certificate_that_is_due_is_renewed_in_the_same_context(tmp_path, monk
     assert (tmp_path / "api.github.com.crt").read_text() != first
     c = _handshake(context, "api.github.com", str(tmp_path / "ca.crt"))
     assert c.getpeercert()["subjectAltName"] == (("DNS", "api.github.com"),)
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs the openssl CLI")
+def test_a_long_sandbox_name_is_cut_to_fit_the_cas_common_name(tmp_path):
+    def common_name(certificates):
+        out = subprocess.run(["openssl", "x509", "-noout", "-subject", "-nameopt", "sep_multiline,sname",
+                              "-in", str(certificates.ca_crt)], capture_output=True, text=True, check=True).stdout
+        return out.split("CN=", 1)[1].strip()
+
+    name = "burst-claude-haiku-5-5-claude-code.rs-08-slow--0ddbbe"  # "burst-gateway " + it: 67 characters
+    certificates = gw.Certificates(tmp_path, name=name)
+    assert common_name(certificates) == f"burst-gateway {name}"[:64]
+    c = _handshake(certificates.context("api.example.com"), "api.example.com", str(tmp_path / "ca.crt"))
+    assert c.getpeercert()["subjectAltName"] == (("DNS", "api.example.com"),)
+    assert common_name(gw.Certificates(tmp_path / "short", name="burst-x-1a2b3c")) == "burst-gateway burst-x-1a2b3c"
