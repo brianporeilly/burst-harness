@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.89.0 (2026-12-24)
+
+### Features
+
+- **agent**: Skills of your own, from the harness's config, for every engine
+  ([#119](https://github.com/brianporeilly/burst-harness/pull/119),
+  [`ad46f02`](https://github.com/brianporeilly/burst-harness/commit/ad46f02adceda007c240b10a79193d2fe86041bd))
+
+
 ## v0.88.0 (2026-12-23)
 
 ### Features
