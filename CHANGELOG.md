@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.90.0 (2026-12-24)
+
+### Features
+
+- **agent**: Ow_hook sets ow's suggestions aside for a call the model gave a long timeout of its own
+  ([#121](https://github.com/brianporeilly/burst-harness/pull/121),
+  [`5728fc4`](https://github.com/brianporeilly/burst-harness/commit/5728fc403baa24b2e98f43bc53fe05822cd15658))
+
+
 ## v0.89.1 (2026-12-24)
 
 ### Bug Fixes
