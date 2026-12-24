@@ -93,7 +93,9 @@ class OwHook(InterventionHandler):
         if self.record.mode in ow_policy.CHECKED:
             given = tool_input.get("timeout") or changes.get("timeout") or DEFAULT_SHELL_TIMEOUT
             found, line = ow_policy.suggestions(self._ask, command)
-            action, text = self.record.decide(command, found, line, ow_policy.over_timeout(command, given))
+            own = tool_input.get("timeout")
+            own = own if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0 else None
+            action, text = self.record.decide(command, found, line, ow_policy.over_timeout(command, given), own)
             if action == "refused":
                 return Deny(reason=text)
             if action == "advised":

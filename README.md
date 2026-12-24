@@ -607,6 +607,11 @@ suggestion (`wait_over_timeout`), and `run` gives the call the time instead, up
 to 30 minutes (`lengthened`). On Claude Code a call run in the background is
 left out of this, since it returns at once.
 
+A shell call the model gave a timeout of its own, 160 s or longer, has `ow`'s
+suggestions set aside (counted as `set_aside`): the model has chosen to wait
+the command out, which works, and what `ow` mostly adds is not being cut off.
+The check of the line's own `ow` waits still applies to it.
+
 Both engines: Strands through an intervention next to the git guardrails,
 Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's
 `metrics.ow` has each decision and what the model's next shell call did (ran
