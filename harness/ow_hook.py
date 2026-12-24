@@ -37,9 +37,10 @@ LIVE = "starting,running,draining"
 NOTE = """outwait (`ow`) is installed, for commands that take a while. `ow run --name NAME --wait --timeout 100s -- COMMAND` runs a build or a test suite as a job: it waits up to the timeout and then returns while the job goes on, and it keeps the command's exit code and all of its output. `ow wait NAME --timeout 100s` waits for it again; `ow read NAME --max-bytes 0` prints all of its output, to filter with grep or tail (piping the command itself into a filter loses its exit code). For something ow didn't start, `ow wait --file FILE --until REGEX --timeout 100s` or `ow wait --pid PID --timeout 100s` replaces a sleep loop. Each shell call is cut off after its timeout ({timeout}s unless you give it one), and ow's waits only report if they end before that: the `--timeout` values in one call must add up to less than it (ow's own is 9 minutes when none is given). For longer, wait again in the next call: the job goes on. `ow --help` has the rest."""
 
 
-def note(cfg: Any) -> str:
-    """The prompt's paragraph about ow, with its leading blank line; "" when ow_hook is off."""
-    return f"\n\n{NOTE.format(timeout=cfg.shell_timeout)}" if ow_policy.check_mode(cfg.ow_hook) != "off" else ""
+def note(cfg: Any, timeout: int | None = None) -> str:
+    """The prompt's paragraph about ow, with its leading blank line; "" when ow_hook is off. `timeout`: the seconds
+    a shell call gets when it gives none, when that is not shell_timeout (Claude Code's Bash default)."""
+    return f"\n\n{NOTE.format(timeout=timeout or cfg.shell_timeout)}" if ow_policy.check_mode(cfg.ow_hook) != "off" else ""
 
 
 def of(ctx: Any) -> ow_policy.Record:
