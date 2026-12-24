@@ -52,7 +52,7 @@ FROM registry.fedoraproject.org/fedora:44 AS sandbox
 
 RUN dnf -y install --setopt=install_weak_deps=False \
       git-core coreutils findutils grep sed gawk diffutils patch which procps-ng \
-      tar gzip unzip jq ripgrep tmux socat \
+      tar gzip unzip jq ripgrep tmux socat catatonit \
       python3 python3-pip python3-numpy nodejs npm make gcc gcc-c++ pkgconf-pkg-config \
       rust cargo rust-std-static-wasm32-unknown-unknown clippy rustfmt \
       clang lld mold binaryen just \
@@ -190,7 +190,13 @@ COPY burst-sandbox-wait /usr/local/bin/burst-sandbox-wait
 
 # Driven from outside with exec; nothing to run on its own. A pod spec must set
 # `args`, not `command`, or the entrypoint (and so the config) is skipped.
-ENTRYPOINT ["burst-sandbox-init", "--"]
+#
+# PID 1 is catatonit, an init that reaps. A process whose parent exits is handed
+# to PID 1, as ow's job supervisors are, and `sleep` never reaps it: each zombie
+# kept its exec's session keyring, and at the kernel's keys-per-user quota
+# (kernel.keys.maxkeys, 200 by default) every later exec failed. It also passes
+# SIGTERM on, so the container stops at once.
+ENTRYPOINT ["/usr/libexec/catatonit/catatonit", "--", "burst-sandbox-init", "--"]
 CMD ["sleep", "infinity"]
 
 # The sandbox with .NET and Godot (burst-harness-sandbox-dotnet, `--target
