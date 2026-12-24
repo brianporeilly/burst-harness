@@ -1689,6 +1689,10 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
     and drives sandboxes (default `burst-task`).
   - `ORCHESTRATOR_BURST_MEMORY`: the memory limit (default `2Gi`).
   - `ORCHESTRATOR_BURST_DEADLINE`: the longest a burst can run (default `8h`).
+  - `ORCHESTRATOR_BURST_CONFIG_MAPS`: ConfigMaps each burst's pod mounts
+    read-only, as `NAME=/path,...`, for files the harness's settings name.
+    For example, `harness-skills=/etc/burst-harness/skills` with
+    `HARNESS_SKILLS=/etc/burst-harness/skills`.
   - `ORCHESTRATOR_BURST_IMAGE`, `ORCHESTRATOR_BURST_NAMESPACE`,
     `ORCHESTRATOR_BURST_HANDOFF_URL`: by default, the orchestrator's own image,
     namespace and pod address.
@@ -2166,6 +2170,32 @@ With `--engine strands` only, a server on the driver's loopback may be plain
 `planner=http://127.0.0.1:8931/mcp`. MCPClient reaches it from the driver,
 with no gateway in between. The sandbox engines need `https://`, because the
 sandbox reaches the server through the gateway.
+
+### Skills of your own (`--skills PATH`)
+
+A skill is a directory with a `SKILL.md` (its front matter gives `name` and
+`description`) and any files it refers to. Only the description sits in the
+prompt, and the agent reads the rest when a task calls for it. A repo can carry
+its own in `.harness/skills` (`skills_dir`, Strands only). `skills` is for what
+belongs to your setup rather than to a repo: how your CI runners are labelled,
+where images are pushed, what the cluster allows.
+
+```toml
+skills = ["/etc/burst-harness/skills"]   # a folder of skills
+```
+
+- **Paths:** each entry is a skill, or a folder of them, on the driver's disk.
+  A path that isn't one stops the run before it starts. It's never a repo's
+  setting.
+- **Strands:** reads them in the target, `/tmp/burst-harness/skills`, or where
+  they are on the local target, alongside the repo's.
+- **Claude Code:** gets them as a plugin for the run (`--plugin-dir`),
+  removed afterwards.
+- **Codex:** gets them in the run's own `CODEX_HOME`. With a ChatGPT login
+  they're left out, with a warning, because Codex's shell can't read that
+  folder then.
+- **Your own config:** `~/.claude` and `~/.codex` are never touched.
+- **Size:** a skill's files are text, 1 MiB at most in all.
 
 ### Other agents: routing and delegation (`--router`, `--delegate-to`, `--agent`)
 

@@ -106,6 +106,8 @@ def test_a_burst_is_a_job_with_no_credentials_in_it_only_a_token_for_them(tmp_pa
     # The state, at the path the orchestrator has it, from the shared volume.
     assert {"name": "state", "mountPath": str(tmp_path / "state")} in container["volumeMounts"]
     assert {"name": "state", "persistentVolumeClaim": {"claimName": "burst-state"}} in pod["volumes"]
+    assert not any("configMap" in volume for volume in pod["volumes"])
+
 
     env = {e["name"]: e["value"] for e in container["env"]}
     assert env["HARNESS_NAMESPACE"] == "agent-sandbox-system" and env["PYTHONUNBUFFERED"] == "1"
@@ -116,6 +118,14 @@ def test_a_burst_is_a_job_with_no_credentials_in_it_only_a_token_for_them(tmp_pa
     token = env["BURST_HANDOFF_TOKEN"]
     assert runner.handoff(token)["ANTHROPIC_API_KEY"] == "sk-test-not-real"
     assert runner.handoff(token) is None
+
+
+def test_a_bursts_pod_mounts_the_config_maps_it_is_given(tmp_path):
+    jobs = replace(_jobs(tmp_path), config_maps=(("harness-skills", "/etc/burst-harness/skills"),))
+    pod = jobs.manifest("burst-x-1-ab", ("burst-harness/task", "x"), ["run"], {}, tmp_path / "out")["spec"]["template"]
+    (container,) = pod["spec"]["containers"]
+    assert {"name": "config-0", "mountPath": "/etc/burst-harness/skills", "readOnly": True} in container["volumeMounts"]
+    assert {"name": "config-0", "configMap": {"name": "harness-skills"}} in pod["spec"]["volumes"]
 
 
 def test_the_pod_trades_its_token_at_the_orchestrator_once(tmp_path, cluster):
@@ -227,8 +237,15 @@ def test_a_job_s_settings_come_from_the_environment(tmp_path, monkeypatch, clust
     monkeypatch.setenv("ORCHESTRATOR_BURST_HANDOFF_URL", "http://orchestrator:8700" + HANDOFF_PATH)
     monkeypatch.setenv("ORCHESTRATOR_BURST_MEMORY", "3Gi")
     monkeypatch.setenv("ORCHESTRATOR_BURST_DEADLINE", "2h")
+    monkeypatch.setenv("ORCHESTRATOR_BURST_CONFIG_MAPS", "harness-skills=/etc/burst-harness/skills, other=/etc/x")
     jobs = Jobs.from_env(base, 8700)
     assert (jobs.namespace, jobs.image, jobs.memory, jobs.deadline) == ("agent-runner", "img@sha256:abc", "3Gi", 7200)
+    assert jobs.config_maps == (("harness-skills", "/etc/burst-harness/skills"), ("other", "/etc/x"))
+    for bad in ("Skills=/etc/x", "skills=relative", "skills"):
+        monkeypatch.setenv("ORCHESTRATOR_BURST_CONFIG_MAPS", bad)
+        with pytest.raises(LaunchError, match="ORCHESTRATOR_BURST_CONFIG_MAPS"):
+            Jobs.from_env(base, 8700)
+    monkeypatch.delenv("ORCHESTRATOR_BURST_CONFIG_MAPS")
     monkeypatch.delenv("ORCHESTRATOR_BURST_IMAGE")
     cluster.fail = None
     calls = []

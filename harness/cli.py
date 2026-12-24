@@ -31,6 +31,7 @@ from . import (
     job,
     loops,
     mcp,
+    skills,
     metrics,
     models,
     ow_hook,
@@ -225,6 +226,7 @@ def _overrides(args: argparse.Namespace) -> dict[str, Any]:
         "delegate_to": tuple(n.strip() for n in args.delegate_to.split(",") if n.strip()) if args.delegate_to is not None else None,
         "router": "" if named else args.router,
         "mcp": tuple(args.mcp) if args.mcp else None,
+        "skills": tuple(args.skills) if getattr(args, "skills", None) else None,
         "forges": tuple(args.forges) if getattr(args, "forges", None) else None,
         "runners": tuple(args.runners) if getattr(args, "runners", None) else None,
         "runner": getattr(args, "runner", None),
@@ -304,7 +306,8 @@ def _open(args: argparse.Namespace) -> HarnessContext:
     try:
         agents.check_providers(cfg)  # before a sandbox starts, not when a delegate is first called
         mcp.check_keys(cfg)  # a server's key that cannot be used, before anything starts
-    except (agents.AgentsError, mcp.MCPError) as err:
+        skills.found(cfg)  # a skill that isn't there, likewise
+    except (agents.AgentsError, mcp.MCPError, skills.SkillsError) as err:
         raise SystemExit(str(err)) from err
     repo_toml_read = False
     if cfg.target == "local" and not cfg.repo_url:
@@ -1101,8 +1104,9 @@ def cmd_job(args: argparse.Namespace) -> int:
         if args.action == "apply":
             return job.apply(spec, cfg, args.plan or "")
         mcp.check_keys(cfg)
+        skills.found(cfg)
         return job.run(spec, cfg)
-    except (job.JobError, containers.ContainerError, mcp.MCPError) as err:
+    except (job.JobError, containers.ContainerError, mcp.MCPError, skills.SkillsError) as err:
         raise SystemExit(str(err)) from err
 
 
@@ -1321,6 +1325,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="An MCP server the agent connects to, over HTTPS (repeatable; replaces the mcp "
                              "setting): context7=https://mcp.context7.com/mcp. A key in the driver's "
                              "NAME_API_KEY is sent as a bearer token, added by the gateway for a sandbox.")
+    engine.add_argument("--skills", action="append", metavar="PATH",
+                        help="A skill of your own (a directory with a SKILL.md) or a folder of them, on this "
+                             "machine, for any engine (repeatable; replaces the skills setting).")
     engine.add_argument("--forges", action="append", metavar="NAME=URL",
                         help="A Forgejo (or Gitea) besides github.com (repeatable; replaces the forges setting): "
                              "forgejo=https://forgejo.example.com. Its token is the driver's NAME_TOKEN.")

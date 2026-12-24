@@ -149,6 +149,9 @@ class Jobs:
     account: str = "burst-task"
     memory: str = "2Gi"
     deadline: int = 8 * 3600
+    # ConfigMaps each burst's pod mounts read-only, as (name, path): files the harness's settings name, such as
+    # its skills (HARNESS_SKILLS), which a pod otherwise doesn't have.
+    config_maps: tuple[tuple[str, str], ...] = ()
     poll: float = POLL
     handoffs: Handoffs = field(default_factory=Handoffs)
     kind = "job"
@@ -171,12 +174,19 @@ class Jobs:
             deadline = seconds(get("ORCHESTRATOR_BURST_DEADLINE", "8h"))
         except SessionError as err:
             raise LaunchError(f"ORCHESTRATOR_BURST_DEADLINE: {err}") from err
+        config_maps = []
+        for entry in filter(None, (e.strip() for e in get("ORCHESTRATOR_BURST_CONFIG_MAPS", "").split(","))):
+            name, _, path = entry.partition("=")
+            if not re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", name) or not path.startswith("/"):
+                raise LaunchError(f"ORCHESTRATOR_BURST_CONFIG_MAPS: {entry!r} is not NAME=/absolute/path.")
+            config_maps.append((name, path))
         # The orchestrator's pod, by its address: a token is traded within minutes of being made, while it is up.
         jobs = cls(cfg, namespace=namespace, image="", volume=volume,
                    handoff_url=get("ORCHESTRATOR_BURST_HANDOFF_URL", "").strip()
                    or f"http://{socket.gethostbyname(socket.gethostname())}:{port}{HANDOFF_PATH}",
                    account=get("ORCHESTRATOR_BURST_ACCOUNT", "").strip() or "burst-task",
-                   memory=get("ORCHESTRATOR_BURST_MEMORY", "").strip() or "2Gi", deadline=deadline)
+                   memory=get("ORCHESTRATOR_BURST_MEMORY", "").strip() or "2Gi", deadline=deadline,
+                   config_maps=tuple(config_maps))
         # The orchestrator's own image, so one pin moves both.
         jobs.image = get("ORCHESTRATOR_BURST_IMAGE", "").strip() or jobs._kubectl(
             "get", "pod", socket.gethostname(), "-o", "jsonpath={.spec.containers[0].image}")
@@ -237,10 +247,14 @@ class Jobs:
                             "resources": {"requests": {"cpu": "50m", "memory": "256Mi"},
                                           "limits": {"memory": self.memory}},
                             "volumeMounts": [{"name": "state", "mountPath": state_dir},
-                                             {"name": "tmp", "mountPath": "/tmp"}],
+                                             {"name": "tmp", "mountPath": "/tmp"},
+                                             *({"name": f"config-{i}", "mountPath": path, "readOnly": True}
+                                               for i, (_, path) in enumerate(self.config_maps))],
                         }],
                         "volumes": [{"name": "state", "persistentVolumeClaim": {"claimName": self.volume}},
-                                    {"name": "tmp", "emptyDir": {}}],
+                                    {"name": "tmp", "emptyDir": {}},
+                                    *({"name": f"config-{i}", "configMap": {"name": name}}
+                                      for i, (name, _) in enumerate(self.config_maps))],
                     },
                 },
             },
