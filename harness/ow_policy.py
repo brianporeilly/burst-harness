@@ -20,6 +20,10 @@ its `--timeout` (ow's 9 minutes when not given). When they add up to the shell c
 is cut off before ow can report, so advise and refuse treat that as a suggestion of their own
 (`wait_over_timeout`), and run gives the call the time instead (`lengthened`).
 
+A call the model gave a timeout of its own, OWN_TIMEOUT or longer, has ow's suggestions set aside (`set_aside`):
+the model has chosen to wait for the line, and waiting it out works (what ow mostly adds is not being cut
+off). The check of the line's own ow waits still applies.
+
 What each check decided, and what the model's next shell call did after it (ran ow, ran the same line again,
 something else), is recorded for HARNESS_RESULT's `metrics.ow` (numbers()), so an A/B of the modes needs no
 transcript reading. A check that fails (no ow in the target, bad JSON) lets the line run: this is an
@@ -48,6 +52,7 @@ WAIT_SECONDS = 100  # each `ow wait` in a `line` waits this long at most
 WAIT_MARGIN = 60  # and the rest of the line this long, for its shell call's timeout
 WAIT_DEFAULT = 540  # ow's own --timeout when none is given: 9 minutes
 WAIT_MOST = 1800  # run: the longest timeout given to a shell call for its waits
+OWN_TIMEOUT = WAIT_SECONDS + WAIT_MARGIN  # a call the model gave this long or longer: ow's suggestions set aside
 OVERRIDE_AT = 3  # the time the same refused line is let through
 DECISIONS_KEPT = 100  # in numbers(): the first this many, each command cut to COMMAND_CHARS
 COMMAND_CHARS = 200
@@ -181,6 +186,7 @@ class Record:
     def __init__(self, mode: str = "off") -> None:
         self.mode = mode
         self.decisions: list[dict[str, Any]] = []  # {action, code, command, next}
+        self.set_aside: list[str] = []  # the codes of suggestions set aside for the call's own long timeout
         self.timeouts: list[float] = []
         self.left_running: list[dict[str, Any]] = []
 
@@ -195,6 +201,8 @@ class Record:
                 continue
             if isinstance(entry, dict) and "next" in entry and set(entry) == {"next"}:
                 record.followed(entry["next"])
+            elif isinstance(entry, dict) and set(entry) == {"set_aside"}:
+                record.set_aside.append(str(entry["set_aside"]))
             elif isinstance(entry, dict) and "action" in entry:
                 record.decisions.append({**entry, "next": None})
         return record
@@ -217,10 +225,14 @@ class Record:
         return kind
 
     def decide(self, command: str, found: list[dict[str, Any]], line: str = "",
-               over: dict[str, Any] | None = None) -> tuple[str, str]:
+               over: dict[str, Any] | None = None, own_timeout: float | None = None) -> tuple[str, str]:
         """In this mode, for this line, ow's suggestions and its `line`, and over_timeout()'s: the action ("",
         advised, refused, overrode, rewritten, lengthened) and its text (the advice, the refusal's reason, or
-        the line to run)."""
+        the line to run). `own_timeout`, the seconds the model gave the call itself (None: it gave none): at
+        OWN_TIMEOUT or more, ow's suggestions are set aside."""
+        if found and self.mode in CHECKED and own_timeout is not None and own_timeout >= OWN_TIMEOUT:
+            self.set_aside.append(",".join(sorted({str(s.get("code")) for s in found})))
+            found, line = [], ""
         if self.mode == "advise" and (found := [*found, *([over] if over else [])]):
             self._add("advised", found, command)
             return "advised", advice(found)
@@ -253,6 +265,7 @@ class Record:
             "mode": self.mode,
             **count,
             "no_line": sum(1 for d in self.decisions if d.get("no_line")),  # run: refused, ow had no line for it
+            "set_aside": len(self.set_aside),  # ow's suggestions, for a call the model gave OWN_TIMEOUT or more
             "next": {kind: sum(1 for d in self.decisions if d["next"] == kind) for kind in ("ow", "same", "other")},
             "decisions": [{"action": d["action"], "code": d["code"], "command": d["command"][:COMMAND_CHARS],
                            "next": d["next"]} for d in self.decisions[:DECISIONS_KEPT]],
@@ -284,7 +297,8 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
         tool_input = (event.get("tool_input") or {}) if event.get("tool_name") == "Bash" else {}
         command = tool_input.get("command", "")
         given = tool_input.get("timeout")  # milliseconds
-        timeout = given / 1000 if isinstance(given, (int, float)) and given > 0 else args.shell_timeout
+        own = given / 1000 if isinstance(given, (int, float)) and given > 0 else None
+        timeout = own or args.shell_timeout
         # In the background, the call returns at once: its waits outlast nothing.
         over = None if tool_input.get("run_in_background") else over_timeout(str(command), timeout)
     except (ValueError, AttributeError):
@@ -300,7 +314,10 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     if args.phase == "pre" and (kind := record.before(command)):
         new.append({"next": kind})
     checked = args.mode == "refuse" and args.phase == "pre" or args.mode == "advise" and args.phase == "post"
-    action, text = record.decide(command, suggestions(run, command)[0], over=over) if checked else ("", "")
+    aside = len(record.set_aside)
+    action, text = record.decide(command, suggestions(run, command)[0], over=over, own_timeout=own) if checked \
+        else ("", "")
+    new += [{"set_aside": code} for code in record.set_aside[aside:]]
     if action:
         last = record.decisions[-1]
         new.append({"action": last["action"], "code": last["code"], "command": last["command"]})

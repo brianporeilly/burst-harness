@@ -362,7 +362,7 @@ def test_a_rewritten_line_is_given_time_for_its_waits():
             return SimpleNamespace(returncode=1, stdout=json.dumps({"suggestions": [REFUSE], "line": "L ow wait x"}),
                                    stderr="")
 
-    for given, expected in ((None, 160), (30, 160), (600, 600)):
+    for given, expected in ((None, 160), (30, 160)):  # 160s or more of its own: run as it is (set_aside)
         hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="run"), ow_policy.Record("run"))
         event = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1",
                                           "input": {"command": FILTERED, **({"timeout": given} if given else {})}})
@@ -430,3 +430,57 @@ def test_jobs_left_running_are_not_looked_for_with_ow_hook_off_or_without_ow():
     ow_hook.stop_jobs(without)  # `command -v ow` failed: the shell printed nothing
     assert len(calls) == 1 and without.ow is None
     assert ow_hook.numbers(without, timeouts_known=False) == {"ow": None, "shell_timeouts": None}
+
+
+def test_suggestions_are_set_aside_for_a_call_the_model_gave_a_long_timeout_of_its_own():
+    assert ow_policy.OWN_TIMEOUT == 160
+    for mode, acted in (("advise", "advised"), ("refuse", "refused"), ("run", "rewritten")):
+        record = ow_policy.Record(mode)
+        assert record.decide(FILTERED, [REFUSE], "{ ow run; }", own_timeout=600) == ("", "")
+        assert record.decide(FILTERED, [REFUSE], "{ ow run; }", own_timeout=160) == ("", "")
+        assert record.decide(FILTERED, [REFUSE], "{ ow run; }", own_timeout=159)[0] == acted
+        assert record.decide(FILTERED, [REFUSE], "{ ow run; }")[0] == acted  # none of its own
+        numbers = record.numbers()
+        assert numbers["set_aside"] == 2 and numbers[acted] == 2
+    # The line's own waits are still checked against it.
+    line = "ow run --name f --wait --timeout 600s -- cargo test"
+    over = ow_policy.over_timeout(line, 300)
+    assert ow_policy.Record("refuse").decide(line, [], over=over, own_timeout=300)[0] == "refused"
+    assert ow_policy.Record("run").decide(line, [], over=over, own_timeout=300) == ("lengthened", "")
+    nothing = ow_policy.Record("refuse")
+    assert nothing.decide("ls", [], own_timeout=600) == ("", "") and nothing.numbers()["set_aside"] == 0
+    assert ow_policy.Record("prompt").decide(FILTERED, [REFUSE], own_timeout=600) == ("", "")
+
+
+def test_claude_codes_hook_sets_suggestions_aside_for_the_calls_own_long_timeout(tmp_path, fake_ow):
+    log = tmp_path / "ow-log.jsonl"
+
+    def hook(**tool_input):
+        return subprocess.run([sys.executable, ow_policy.__file__, "--mode", "refuse", "--phase", "pre",
+                               "--log", str(log), "--shell-timeout", "600"],
+                              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": FILTERED,
+                                                                                    **tool_input}}),
+                              capture_output=True, text=True)
+
+    assert hook(timeout=600_000).returncode == 0  # the model's own 600s, in milliseconds
+    assert hook().returncode == 2  # the harness's shell_timeout is not the model's choice
+    assert hook(timeout=100_000).returncode == 2
+    numbers = ow_policy.Record.from_lines("refuse", log.read_text()).numbers()
+    assert (numbers["set_aside"], numbers["refused"]) == (1, 2)
+    assert numbers["next"]["same"] == 1  # the set-aside call was no decision: only the refusal is followed
+
+
+def test_a_strands_call_with_a_long_timeout_of_its_own_runs_as_it_is():
+    class Target:
+        def run_shell(self, command, check=True):
+            return SimpleNamespace(returncode=1, stdout=json.dumps({"suggestions": [REFUSE], "line": "L"}),
+                                   stderr="")
+
+    record = ow_policy.Record("run")
+    hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="run", shell_timeout=600), record)
+    own = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1", "input": {"command": FILTERED, "timeout": 600}})
+    assert type(hook.before_tool_call(own)).__name__ == "Proceed" and own.tool_use["input"]["command"] == FILTERED
+    given = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "2", "input": {"command": FILTERED}})
+    hook.before_tool_call(given).apply(given)  # the harness's 600s is not the model's own: rewritten
+    assert given.tool_use["input"] == {"command": "L", "timeout": 600}
+    assert (record.numbers()["set_aside"], record.numbers()["rewritten"]) == (1, 1)
