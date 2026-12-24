@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from harness import codex_auth, containers
@@ -161,3 +163,50 @@ def test_allowlist_for_codex_chatgpt_login_includes_its_backend_and_refresh(tmp_
     hosts = containers.allowlist(cfg)
     assert {"chatgpt.com", "auth.openai.com"} <= set(hosts)
     assert not {"api.openai.com"} & set(hosts)
+
+
+def _gateway_state(monkeypatch, state, log="burst-gateway: openssl req failed: string too long"):
+    """subprocess.run for `inspect` and `logs` of the gateway; anything else fails as an exec on a stopped one."""
+    asked = []
+
+    def fake(argv, **kwargs):
+        asked.append(argv[1])
+        out = {"inspect": state, "logs": ""}.get(argv[1], "")
+        err = log if argv[1] == "logs" else "can only create exec sessions on running containers"
+        return subprocess.CompletedProcess(argv, 0 if argv[1] in ("inspect", "logs") else 125, out, err)
+
+    monkeypatch.setattr(containers.subprocess, "run", fake)
+    monkeypatch.setattr(containers.time, "sleep", lambda s: None)
+    return asked
+
+
+def test_a_gateway_that_exited_at_start_says_why(monkeypatch):
+    _gateway_state(monkeypatch, "false 1")
+    assert containers.gateway_exited("podman", "b-egress") == (
+        " The gateway b-egress exited (1); its log:\nburst-gateway: openssl req failed: string too long")
+    _gateway_state(monkeypatch, "true 0")
+    assert containers.gateway_exited("podman", "b-egress") == ""
+    _gateway_state(monkeypatch, "false 1", log="")
+    assert containers.gateway_exited("docker", "b-egress") == " The gateway b-egress exited (1)."
+
+    _gateway_state(monkeypatch, "false 1")
+    with pytest.raises(containers.ContainerError) as err:
+        containers.trust_gateway("podman", proxy="b-egress", name="b")
+    assert "did not produce /run/burst-gateway/ca.crt: can only create exec sessions" in str(err.value)
+    assert "exited (1); its log:\nburst-gateway: openssl req failed" in str(err.value)
+
+
+def test_a_gateway_that_dies_before_its_rules_are_set_up_says_why(monkeypatch):
+    asked = _gateway_state(monkeypatch, "false 1")
+
+    def fake_run(binary, *args, env=None):
+        if args[:2] == ("exec", "--user"):
+            raise containers.ContainerError("podman exec --user 0 failed: can only create exec sessions")
+        return "10.89.3.0/24" if args[:2] == ("network", "inspect") else ""
+
+    monkeypatch.setattr(containers, "_run", fake_run)
+    monkeypatch.setattr(containers, "force_remove", lambda binary, *names: asked.append("rm"))
+    with pytest.raises(containers.ContainerError, match="exited \\(1\\); its log:\nburst-gateway: openssl") as err:
+        containers.start_egress(HarnessConfig(egress="log", gateway_image="gw"), binary="podman", name="b", slug="s")
+    assert str(err.value).startswith("podman exec --user 0 failed")
+    assert asked.index("logs") < asked.index("rm")  # read before the gateway is removed

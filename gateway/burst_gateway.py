@@ -1031,13 +1031,16 @@ class Certificates:
             self.ca_crt, self.ca_key = ca
             return
         self.ca_key, self.ca_crt = directory / "ca.key", directory / "ca.crt"
+        # A common name is at most 64 characters (X.509's ub-common-name): a long sandbox name is cut.
+        common = f"burst-gateway {name or 'sandbox'}"[:self.COMMON_NAME_MOST].strip()
         self._openssl("req", "-x509", *self.KEY_ARGS, "-keyout", str(self.ca_key), "-out", str(self.ca_crt),
-                      "-days", "30", "-subj", f"/CN=burst-gateway {name or 'sandbox'}",
+                      "-days", "30", "-subj", f"/CN={common}",
                       "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
                       "-addext", "keyUsage=critical,keyCertSign",
                       "-addext", "subjectKeyIdentifier=hash")
         self.ca_key.chmod(0o600)
 
+    COMMON_NAME_MOST = 64
     KEY_ARGS = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
     # A host's certificate is signed for 30 days and made again after 20: a
     # shared gateway runs for longer than that.

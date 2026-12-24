@@ -231,6 +231,22 @@ def model_rule(cfg: HarnessConfig) -> dict[str, object]:
     return {"host": api.hostname, "swap": swap}
 
 
+GATEWAY_LOG_LINES = 20
+
+
+def gateway_exited(binary: str, proxy: str) -> str:
+    """When the gateway container is no longer running: a sentence saying so, with the end of its log (its own
+    reason, which the step that failed next would hide). "" while it runs, or when that can't be told."""
+    state = subprocess.run([binary, "inspect", proxy, "--format", "{{.State.Running}} {{.State.ExitCode}}"],
+                           capture_output=True, text=True)
+    running, _, code = state.stdout.strip().partition(" ")
+    if state.returncode != 0 or running != "false":
+        return ""
+    log = subprocess.run([binary, "logs", "--tail", str(GATEWAY_LOG_LINES), proxy], capture_output=True, text=True)
+    said = "\n".join(line for line in (log.stdout + log.stderr).splitlines() if line.strip())
+    return f" The gateway {proxy} exited ({code or 'exit code unknown'})" + (f"; its log:\n{said}" if said else ".")
+
+
 def trust_gateway(binary: str, *, proxy: str, name: str) -> None:
     """Have the sandbox trust its gateway's CA, which it needs before the gateway can terminate TLS for it."""
     path = f"{GATEWAY_CA_DIR}/ca.crt"
@@ -240,7 +256,7 @@ def trust_gateway(binary: str, *, proxy: str, name: str) -> None:
             break
         time.sleep(0.1)
     else:
-        raise ContainerError(f"{proxy} did not produce {path}: {proc.stderr.strip()}")
+        raise ContainerError(f"{proxy} did not produce {path}: {proc.stderr.strip()}.{gateway_exited(binary, proxy)}")
     done = subprocess.run([binary, "exec", "-i", "--user", "0", name, "burst-sandbox-trust"],
                           input=proc.stdout, capture_output=True, text=True)
     if done.returncode != 0:
@@ -359,9 +375,12 @@ def start_egress(
                  subnet, address, str(PROXY_PORT), str(REDIRECT_PORT), str(DNS_PORT))
         ip = address or _run(binary, "inspect", proxy, "--format",
                              "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % network)
-    except BaseException:  # Ctrl-C too: an unattended run is stopped that way
+    except BaseException as err:  # Ctrl-C too: an unattended run is stopped that way
+        why = gateway_exited(binary, proxy) if isinstance(err, ContainerError) else ""
         force_remove(binary, proxy)
         subprocess.run([binary, "network", "rm", network], capture_output=True)
+        if why:
+            raise ContainerError(f"{err}{why}") from err
         raise
     url = f"http://{ip}:{PROXY_PORT}"
     env = [f"{k}={url}" for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")]
