@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.89.1 (2026-12-24)
+
+### Bug Fixes
+
+- **sandbox**: PID 1 is catatonit, which reaps ow's finished supervisors
+  ([#120](https://github.com/brianporeilly/burst-harness/pull/120),
+  [`48fec00`](https://github.com/brianporeilly/burst-harness/commit/48fec0004874c1ee0202042da23614f4e2f14de2))
+
+
 ## v0.89.0 (2026-12-24)
 
 ### Features
