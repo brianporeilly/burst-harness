@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.91.1 (2026-12-24)
+
+### Bug Fixes
+
+- **agent**: Claude Code's ow_hook and prompt go by the Bash default its environment gives it
+  ([#124](https://github.com/brianporeilly/burst-harness/pull/124),
+  [`96fb547`](https://github.com/brianporeilly/burst-harness/commit/96fb54780ab589f8a6257152a7a4162659099fa0))
+
+
 ## v0.91.0 (2026-12-24)
 
 ### Bug Fixes
