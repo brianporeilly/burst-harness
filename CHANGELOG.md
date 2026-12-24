@@ -5,6 +5,21 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.91.0 (2026-12-24)
+
+### Bug Fixes
+
+- **gateway**: The CA's common name fits in 64 characters, and a gateway that dies at start says why
+  ([#123](https://github.com/brianporeilly/burst-harness/pull/123),
+  [`5ad929b`](https://github.com/brianporeilly/burst-harness/commit/5ad929b91f9cce4d585e4c4512f6a3b648a33294))
+
+### Features
+
+- **agent**: Ow_hook catches an ow run of a command already running as a job
+  ([#122](https://github.com/brianporeilly/burst-harness/pull/122),
+  [`7aa63db`](https://github.com/brianporeilly/burst-harness/commit/7aa63db3c3f81d6776cc69ffea6d5c85ad951ada))
+
+
 ## v0.90.0 (2026-12-24)
 
 ### Features
