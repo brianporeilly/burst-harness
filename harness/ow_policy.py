@@ -20,6 +20,12 @@ its `--timeout` (ow's 9 minutes when not given). When they add up to the shell c
 is cut off before ow can report, so advise and refuse treat that as a suggestion of their own
 (`wait_over_timeout`), and run gives the call the time instead (`lengthened`).
 
+A line that starts an `ow run` of a command already running as an ow job, in the same directory, starts a
+second one to compete with the first (`already_running`): advise says so, refuse refuses it, and run waits on
+the running job instead (`rewaited`): that `ow run` becomes `ow wait JOB` with its wait options, or `echo JOB`
+when it didn't wait, so the rest of the line works as it was. ow's own replacement line is checked the same
+way. In refuse and run, the third try of the same line is let through, as with ow's suggestions.
+
 A call the model gave a timeout of its own, OWN_TIMEOUT or longer, has ow's suggestions set aside (`set_aside`):
 the model has chosen to wait for the line, and waiting it out works (what ow mostly adds is not being cut
 off). The check of the line's own ow waits still applies.
@@ -37,13 +43,16 @@ nothing but the standard library.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
+import os
 import re
 import shlex
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 MODES = ("off", "prompt", "advise", "refuse", "run")
@@ -59,6 +68,13 @@ COMMAND_CHARS = 200
 
 # A shell line that runs ow: the model took it up.
 USES_OW = re.compile(r"(?:^|[\s;&|(`]|\$\()ow\s+(?:run|wait|read|status|watch|kill|ls)\b")
+STARTS_JOB = re.compile(r"\bow\s+run\b")  # a line that may start one: only then are the running jobs looked up
+RUNNING = "ow ls --all --state starting,running --json"
+RUN_VALUES = frozenset({"--name", "--tag", "--env", "--cwd", "--io", "--color-env", "--max-log", "--until", "--fail-on",
+                        "--stall", "--timeout", "--tail", "--max-bytes"})  # `ow run`'s options that take a value
+WAIT_OPTIONS = frozenset({"--until", "--fail-on", "--stall", "--timeout", "--tail", "--max-bytes", "--json"})
+OW_WRAPPER = ("sh", "-c", 'exec "$@" 2>&1', "sh")  # how ow's own `line` runs a command: left out to compare
+DIRECTORY = frozenset({"cd", "pushd", "popd"})  # before an `ow run` in the line: its directory isn't known
 
 
 def check_mode(mode: str) -> str:
@@ -134,6 +150,133 @@ def waits(command: str) -> float:
     return total
 
 
+@dataclass
+class Running:
+    """The ow jobs running (`ow ls --json`'s) and the directory the line runs in; `started`: looked up after the
+    line ran, so one of them is its own."""
+
+    cwd: str
+    jobs: list[dict[str, Any]] = field(default_factory=list)
+    started: bool = False
+
+
+def running(run: Callable[[str], tuple[int, str]], cwd: str | None = None, *, started: bool = False) -> Running | None:
+    """The jobs running, and the directory: `cwd`, or the one `run` runs in. None when it can't be told."""
+    code, out = run(RUNNING if cwd else f"pwd && {RUNNING}")
+    if code != 0:
+        return None
+    here, _, listed = (cwd + "\n" + out if cwd else out).partition("\n")
+    try:
+        jobs = json.loads(listed).get("jobs") or []
+    except (ValueError, AttributeError):
+        return None
+    return Running(here.strip(), [j for j in jobs if isinstance(j, dict)], started) if here.strip() else None
+
+
+def _words(command: str) -> list[tuple[str, int, int]]:
+    """The line's words, each with where it starts and ends in the line; [] for a line that can't be read."""
+    text = command.replace("\n", ";")  # the same length: the places are the line's own
+    lexer = shlex.shlex(io.StringIO(text), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    words = []
+    try:
+        while True:
+            before = lexer.instream.tell() - len(lexer._pushback_chars)
+            word = lexer.get_token()
+            if word is None:
+                return words
+            end = lexer.instream.tell() - len(lexer._pushback_chars)
+            start = before + len(text[before:]) - len(text[before:].lstrip())
+            while end > start and text[end - 1].isspace():
+                end -= 1
+            words.append((word, start, end))
+    except ValueError:
+        return []
+
+
+def _ends(word: str) -> bool:
+    """A word that ends a simple command's words: only punctuation (`;`, `&&`, `)`, `>`, `);`...)."""
+    return bool(word) and set(word) <= set("();<>|&")
+
+
+def _plain(argv: list[str]) -> tuple[str, ...]:
+    return tuple(argv[len(OW_WRAPPER):] if tuple(argv[:len(OW_WRAPPER)]) == OW_WRAPPER else argv)
+
+
+def duplicate(command: str, now: Running | None) -> dict[str, Any] | None:
+    """The harness's own suggestion, ow's shape, when the line's `ow run` starts a command already running as a
+    job in the same directory; its `line` waits on that job instead."""
+    if now is None or not now.jobs or not STARTS_JOB.search(command):
+        return None
+    words = _words(command)
+    found: list[tuple[int, int, str, list[str], dict[str, Any], dict[str, Any] | None]] = []
+    i, start, moved = 0, True, False
+    while i < len(words):
+        word = words[i][0]
+        if start and word in DIRECTORY:
+            moved = True
+        if start and word == "ow" and i + 1 < len(words) and words[i + 1][0] == "run":
+            end = i + 2
+            while end < len(words) and not _ends(words[end][0]):
+                end += 1
+            args = [w[0] for w in words[i + 2:end]]
+            j = 0
+            while j < len(args) and args[j].startswith("-") and args[j] != "--":
+                j += 2 if args[j] in RUN_VALUES else 1
+            options, argv = args[:j], args[j + 1:] if j < len(args) and args[j] == "--" else args[j:]
+            cwd = _value(options, "--cwd")
+            where = os.path.normpath(os.path.join(now.cwd, cwd)) if cwd else now.cwd
+            if argv and not (moved and not (cwd and cwd.startswith("/"))):
+                same = sorted((job for job in now.jobs if _plain([str(a) for a in job.get("argv") or []]) == _plain(argv)
+                               and os.path.normpath(str(job.get("cwd") or "")) == where),
+                              key=lambda job: job.get("created_unix_ms") or 0)
+                if len(same) > (1 if now.started else 0):
+                    found.append((words[i][1], words[end - 1][2], shlex.join(_plain(argv)), options, same[0],
+                                  same[-1] if now.started else None))
+            i = end
+            continue
+        start = _ends(word) and bool(set(word) & set(";&|(")) or word in STARTS
+        i += 1
+    if not found:
+        return None
+    line = command
+    for begin, end, _, options, job, _ in reversed(found):
+        line = line[:begin] + _instead(str(job.get("id")), options) + line[end:]
+    _, _, what, _, job, new = found[0]
+    job_id = str(job.get("id"))
+    since = f" for {float(job['elapsed_s']):.0f}s" if isinstance(job.get("elapsed_s"), (int, float)) else ""
+    started = f"; this call started another ({new.get('id')}), and" if new else ", and another run"
+    return {"code": "already_running", "refuse": True, "job": job_id, "line": line,
+            "why": f"`{what}` is already running as ow job {job_id}{since}{started} the two compete for the machine, "
+                   "so neither may finish in time.",
+            "use": f"`ow wait {job_id} --timeout 100s` waits for it again; if the code changed since it started, "
+                   f"`ow kill {job_id}` first" + (f", and `ow kill {new.get('id')}` stops the new one" if new else "")}
+
+
+def _value(options: list[str], name: str) -> str | None:
+    for i, option in enumerate(options):
+        if option.startswith(f"{name}="):
+            return option[len(name) + 1:]
+        if option == name and i + 1 < len(options):
+            return options[i + 1]
+    return None
+
+
+def _instead(job_id: str, options: list[str]) -> str:
+    """What waits on job_id in place of an `ow run` with these options: `ow wait` with its wait options when it
+    waited, else `echo` of the id it would have printed."""
+    if not any(o.split("=")[0] in RUN_WAITS for o in options):
+        return f"echo {shlex.quote(job_id)}"
+    kept, i = [], 0
+    while i < len(options):
+        name = options[i].split("=")[0]
+        takes = name in RUN_VALUES and "=" not in options[i]
+        if name in WAIT_OPTIONS:
+            kept += options[i:i + 2] if takes else options[i:i + 1]
+        i += 2 if takes else 1
+    return shlex.join(["ow", "wait", job_id, *kept])
+
+
 def over_timeout(command: str, timeout: float) -> dict[str, Any] | None:
     """The harness's own suggestion, ow's shape, when a line's ow waits could outlast its shell call."""
     seconds = waits(command)
@@ -156,6 +299,12 @@ def line_timeout(line: str) -> int:
 def lengthened(timeout: int) -> str:
     return (f"[harness] outwait: this call's ow waits were longer than its timeout, so it was given {timeout}s. "
             "Keep the waits in one call under its timeout, and `ow wait NAME --timeout 100s` again in the next call.")
+
+
+def rewaited(job_id: str, line: str) -> str:
+    return (f"[harness] outwait: what this started was already running as ow job {job_id}, so this ran as `{line}`, "
+            f"waiting on that job instead of starting another. If the code changed since it started, "
+            f"`ow kill {job_id}` and run it again.")
 
 
 def ran_as(line: str) -> str:
@@ -225,42 +374,54 @@ class Record:
         return kind
 
     def decide(self, command: str, found: list[dict[str, Any]], line: str = "",
-               over: dict[str, Any] | None = None, own_timeout: float | None = None) -> tuple[str, str]:
+               over: dict[str, Any] | None = None, own_timeout: float | None = None,
+               now: Running | None = None) -> tuple[str, str]:
         """In this mode, for this line, ow's suggestions and its `line`, and over_timeout()'s: the action ("",
-        advised, refused, overrode, rewritten, lengthened) and its text (the advice, the refusal's reason, or
-        the line to run). `own_timeout`, the seconds the model gave the call itself (None: it gave none): at
-        OWN_TIMEOUT or more, ow's suggestions are set aside."""
+        advised, refused, overrode, rewritten, lengthened, rewaited) and its text (the advice, the refusal's
+        reason, or the line to run). `own_timeout`, the seconds the model gave the call itself (None: it gave
+        none): at OWN_TIMEOUT or more, ow's suggestions are set aside. `now`, the jobs running, for duplicate()."""
         if found and self.mode in CHECKED and own_timeout is not None and own_timeout >= OWN_TIMEOUT:
             self.set_aside.append(",".join(sorted({str(s.get("code")) for s in found})))
             found, line = [], ""
-        if self.mode == "advise" and (found := [*found, *([over] if over else [])]):
+        dup = duplicate(command, now) if self.mode in CHECKED else None
+        if self.mode == "advise" and (found := [*found, *([over] if over else []), *([dup] if dup else [])]):
             self._add("advised", found, command)
             return "advised", advice(found)
         refusing = [s for s in found if s.get("refuse")]
+        if self.mode == "run" and dup and self._tried("rewaited", command) + 1 < OVERRIDE_AT:
+            self._add("rewaited", [dup], command)
+            return "rewaited", dup["line"]
         if self.mode == "run" and over and not refusing:
             self._add("lengthened", [over], command)
             return "lengthened", ""
-        refusing += [over] if over and self.mode == "refuse" else []
+        refusing += [s for s in (over, dup) if s] if self.mode == "refuse" else []
         if self.mode not in ("refuse", "run") or not refusing:
             return "", ""
         if self.mode == "run" and line:
+            if (again := duplicate(line, now)) and self._tried("rewaited", command) + 1 < OVERRIDE_AT:
+                self._add("rewaited", [*refusing, again], command)
+                return "rewaited", again["line"]
             self._add("rewritten", refusing, command)
             return "rewritten", line
-        before = sum(1 for d in self.decisions if d["action"] == "refused" and d["command"] == command)
-        if before + 1 >= OVERRIDE_AT:
+        if self._tried("refused", command) + 1 >= OVERRIDE_AT:
             self._add("overrode", refusing, command)
             return "overrode", ""
         self._add("refused", refusing, command, no_line=self.mode == "run")
         return "refused", refusal(refusing)
 
+    def _tried(self, action: str, command: str) -> int:
+        return sum(1 for d in self.decisions if d["action"] == action and d["command"] == command)
+
     def _add(self, action: str, found: list[dict[str, Any]], command: str, *, no_line: bool = False) -> None:
+        job = next((str(s["job"]) for s in found if s.get("job")), "")
         self.decisions.append({"action": action, "code": ",".join(sorted({str(s.get("code")) for s in found})),
-                               "command": command, "next": None, **({"no_line": True} if no_line else {})})
+                               "command": command, "next": None, **({"no_line": True} if no_line else {}),
+                               **({"job": job} if job else {})})
 
     def numbers(self) -> dict[str, Any]:
         """HARNESS_RESULT's metrics.ow."""
         count = {action: sum(1 for d in self.decisions if d["action"] == action)
-                 for action in ("advised", "refused", "overrode", "rewritten", "lengthened")}
+                 for action in ("advised", "refused", "overrode", "rewritten", "lengthened", "rewaited")}
         return {
             "mode": self.mode,
             **count,
@@ -315,8 +476,10 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
         new.append({"next": kind})
     checked = args.mode == "refuse" and args.phase == "pre" or args.mode == "advise" and args.phase == "post"
     aside = len(record.set_aside)
-    action, text = record.decide(command, suggestions(run, command)[0], over=over, own_timeout=own) if checked \
-        else ("", "")
+    now = running(run, str(event.get("cwd") or os.getcwd()), started=args.phase == "post") \
+        if checked and STARTS_JOB.search(command) else None
+    action, text = record.decide(command, suggestions(run, command)[0], over=over, own_timeout=own, now=now) \
+        if checked else ("", "")
     new += [{"set_aside": code} for code in record.set_aside[aside:]]
     if action:
         last = record.decisions[-1]

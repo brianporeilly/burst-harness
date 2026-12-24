@@ -607,6 +607,13 @@ suggestion (`wait_over_timeout`), and `run` gives the call the time instead, up
 to 30 minutes (`lengthened`). On Claude Code a call run in the background is
 left out of this, since it returns at once.
 
+A line whose `ow run` starts a command already running as an `ow` job in the
+same directory would have two runs of it compete for the machine
+(`already_running`): `advise` says so, `refuse` refuses it, and `run` waits on
+the running job instead (`rewaited`), so the rest of the line works as it was.
+`ow`'s own replacement line is checked the same way. The third try of the same
+line goes through.
+
 A shell call the model gave a timeout of its own, 160 s or longer, has `ow`'s
 suggestions set aside (counted as `set_aside`): the model has chosen to wait
 the command out, which works, and what `ow` mostly adds is not being cut off.

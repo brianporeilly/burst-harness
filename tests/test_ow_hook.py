@@ -484,3 +484,130 @@ def test_a_strands_call_with_a_long_timeout_of_its_own_runs_as_it_is():
     hook.before_tool_call(given).apply(given)  # the harness's 600s is not the model's own: rewritten
     assert given.tool_use["input"] == {"command": "L", "timeout": 600}
     assert (record.numbers()["set_aside"], record.numbers()["rewritten"]) == (1, 1)
+
+
+# --- an `ow run` of a command already running -----------------------------------------------------------------------
+
+OWS_LINE = ("{ __ow=$(ow run --quiet --name test --io pipes -- sh -c 'exec \"$@\" 2>&1' sh cargo test) && "
+            "{ __ow_rc=0; ow wait \"$__ow\" --tail 0 --timeout 100s >/dev/null || __ow_rc=$?; "
+            "ow read \"$__ow\" --max-bytes 0 | tail -5; (exit $__ow_rc); }; }")
+TEST_JOB = {"id": "test-1", "argv": ["sh", "-c", 'exec "$@" 2>&1', "sh", "cargo", "test"], "cwd": "/w",
+            "state": "running", "elapsed_s": 212.4, "created_unix_ms": 1}
+
+
+def test_an_ow_run_of_a_command_already_running_waits_on_that_job_instead():
+    now = ow_policy.Running("/w", [TEST_JOB])
+    found = ow_policy.duplicate(OWS_LINE, now)  # ow's own line: the job it starts is printed, not started
+    assert found["code"] == "already_running" and found["refuse"] and found["job"] == "test-1"
+    assert found["line"] == OWS_LINE.replace(
+        "ow run --quiet --name test --io pipes -- sh -c 'exec \"$@\" 2>&1' sh cargo test", "echo test-1")
+    assert "`cargo test` is already running as ow job test-1 for 212s" in found["why"]
+    assert "`ow wait test-1 --timeout 100s`" in found["use"] and "`ow kill test-1` first" in found["use"]
+
+    waited = ow_policy.duplicate("ow run --name t --wait --timeout 300s --tail 5 --io pipes -- cargo test; echo rc=$?",
+                                 now)  # one that waited: waits with its own wait options
+    assert waited["line"] == "ow wait test-1 --timeout 300s --tail 5; echo rc=$?"
+    assert ow_policy.duplicate("ow run --wait --timeout=2m cargo test\necho x", now)["line"] == \
+        "ow wait test-1 --timeout=2m\necho x"  # no `--`, an option's `=`, and a second line
+    assert ow_policy.duplicate("cd /w && ow run --cwd /w -- cargo test", now) is not None  # --cwd says where
+
+    for line in ("ow run -- cargo test --release", "cd sub && ow run -- cargo test", "ow run --cwd sub -- cargo test",
+                 "cargo test | tail -5", "echo ow run -- cargo test"):
+        assert ow_policy.duplicate(line, now) is None, line
+    assert ow_policy.duplicate("ow run -- cargo test", ow_policy.Running("/other", [TEST_JOB])) is None
+    assert ow_policy.duplicate("ow run -- cargo test", None) is None
+
+    # Looked up after the line ran (Claude Code's advise): its own job is one of them, so it takes two.
+    assert ow_policy.duplicate("ow run -- cargo test", ow_policy.Running("/w", [TEST_JOB], started=True)) is None
+    new = {**TEST_JOB, "id": "test-2", "created_unix_ms": 2}
+    after = ow_policy.duplicate("ow run -- cargo test", ow_policy.Running("/w", [new, TEST_JOB], started=True))
+    assert after["job"] == "test-1" and "this call started another (test-2)" in after["why"]
+    assert "`ow kill test-2` stops the new one" in after["use"]
+
+
+def test_each_mode_acts_on_a_command_already_running():
+    now = ow_policy.Running("/w", [TEST_JOB])
+    line = "ow run --name t --wait --timeout 100s -- cargo test"
+    advised = ow_policy.Record("advise").decide(line, [], now=now)
+    assert advised[0] == "advised" and "already running as ow job test-1" in advised[1]
+    refusing = ow_policy.Record("refuse")
+    action, reason = refusing.decide(line, [], now=now)
+    assert action == "refused" and reason.startswith("Not run. `cargo test` is already running")
+    refusing.decide(line, [], now=now)
+    assert refusing.decide(line, [], now=now) == ("overrode", "")  # the third try goes through
+
+    running = ow_policy.Record("run")
+    assert running.decide(line, [], now=now) == ("rewaited", "ow wait test-1 --timeout 100s")
+    assert running.decide(line, [], now=now)[0] == "rewaited"
+    assert running.decide(line, [], now=now) == ("", "")  # the third try runs as it is
+    # The model's filtered build: ow's line would start what is running, so it waits on it.
+    action, text = running.decide(FILTERED, [REFUSE], OWS_LINE, now=now)
+    assert action == "rewaited" and "echo test-1" in text and "ow wait \"$__ow\"" in text
+    numbers = running.numbers()
+    assert numbers["rewaited"] == 3 and numbers["decisions"][-1]["code"] == "already_running,filtered_command"
+    assert running.decide(FILTERED, [REFUSE], OWS_LINE, now=ow_policy.Running("/w")) == ("rewritten", OWS_LINE)
+    for mode in ("off", "prompt"):
+        assert ow_policy.Record(mode).decide(line, [], now=now) == ("", "")
+
+
+def test_the_running_jobs_and_the_directory_are_looked_up_once_a_line_may_start_one():
+    asked = []
+
+    def run(shell):
+        asked.append(shell)
+        return 0, "/w\n" + json.dumps({"v": 1, "jobs": [TEST_JOB], "more": 0})
+
+    assert ow_policy.running(run) == ow_policy.Running("/w", [TEST_JOB])
+    assert asked == [f"pwd && {ow_policy.RUNNING}"]
+    given = ow_policy.running(lambda shell: (0, json.dumps({"jobs": []})), "/here", started=True)
+    assert given == ow_policy.Running("/here", [], started=True)
+    assert ow_policy.running(lambda shell: (127, "")) is None  # no ow
+    assert ow_policy.running(lambda shell: (0, "/w\nnot json")) is None
+
+
+def test_claude_codes_hook_refuses_before_and_advises_after_an_ow_run_of_what_is_running(tmp_path, fake_ow,
+                                                                                         monkeypatch):
+    log = tmp_path / "ow-log.jsonl"
+    here = str(tmp_path)
+    monkeypatch.setenv("FAKE_OW_JOBS", json.dumps([{**TEST_JOB, "cwd": here}]))
+    line = "ow run --name t --wait --timeout 100s -- cargo test"
+
+    def hook(mode, phase):
+        return subprocess.run([sys.executable, ow_policy.__file__, "--mode", mode, "--phase", phase, "--log", str(log)],
+                              input=json.dumps({"tool_name": "Bash", "cwd": here, "tool_input": {"command": line}}),
+                              capture_output=True, text=True)
+
+    refused = hook("refuse", "pre")
+    assert refused.returncode == 2 and "already running as ow job test-1" in refused.stderr
+    assert hook("advise", "post").stdout == ""  # after: its own job is the one running
+    monkeypatch.setenv("FAKE_OW_JOBS", json.dumps([{**TEST_JOB, "cwd": here},
+                                                   {**TEST_JOB, "id": "test-2", "cwd": here, "created_unix_ms": 2}]))
+    advised = json.loads(hook("advise", "post").stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "this call started another (test-2)" in advised
+    assert [args[:1] for args in fake_ow()].count(["ls"]) == 3  # looked up once a call
+
+
+def test_a_strands_burst_in_run_waits_on_the_job_already_running():
+    asked = []
+
+    class Target:
+        def run_shell(self, command, check=True):
+            asked.append(command)
+            if command.startswith("ow suggest"):
+                found = "| tail" in command
+                return SimpleNamespace(returncode=int(found), stderr="",
+                                       stdout=json.dumps({"suggestions": [REFUSE], "line": OWS_LINE} if found else {}))
+            return SimpleNamespace(returncode=0, stdout="/w\n" + json.dumps({"jobs": [TEST_JOB]}), stderr="")
+
+    record = ow_policy.Record("run")
+    hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="run"), record)
+    event = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1", "input": {"command": FILTERED}})
+    hook.before_tool_call(event).apply(event)
+    assert "echo test-1" in event.tool_use["input"]["command"] and event.tool_use["input"]["timeout"] == 160
+    assert "already running as ow job test-1" in hook.advice["1"] and "`ow kill test-1`" in hook.advice["1"]
+    assert record.numbers()["rewaited"] == 1 and record.decisions[-1]["job"] == "test-1"
+    assert asked[1] == f"pwd && {ow_policy.RUNNING}"
+    asked.clear()
+    plain = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "2", "input": {"command": "cargo build"}})
+    hook.before_tool_call(plain)
+    assert len(asked) == 1  # nothing that may start a job: no lookup
