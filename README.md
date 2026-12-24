@@ -579,7 +579,10 @@ not, beyond the cut. `tool_log_chars = 0` turns both lines off.
 
 **The shell's timeout, and outwait.** `shell_timeout` (120) is how long a shell
 call may run when the model gives no timeout of its own: the Strands shell's
-default, and Claude Code's Bash tool's. The prompt says the number. The sandbox
+default, and Claude Code's Bash tool's. Left at 120, Claude Code keeps the
+Bash default its environment gives it (`BASH_DEFAULT_TIMEOUT_MS`: the sandbox
+images' is 30 minutes), and the prompt and the `ow_hook` check go by that. The
+prompt says the number. The sandbox
 images carry outwait (`ow`), which runs a long command as a job that keeps its
 exit code and all its output. `ow_hook` is for measuring whether agents do
 better with it:

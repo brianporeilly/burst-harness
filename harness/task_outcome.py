@@ -96,6 +96,10 @@ class TaskOutcome:
 
     # --- invocation ------------------------------------------------------
 
+    def shell_default(self) -> int:
+        """The seconds a shell call gets when it gives no timeout of its own."""
+        return self.ctx.cfg.shell_timeout
+
     def rules(self) -> str:
         cfg = self.ctx.cfg
         limits = "\n\n".join(line for line in (resources.note(self.target), resources.cache_note(self.target),
@@ -111,7 +115,8 @@ class TaskOutcome:
             rules = rules.replace(task_doc, SETUP_RECORD.format(tool=self.project_tool))
         elif getattr(self.ctx, "project", False):
             rules = rules.replace(task_doc, PROJECT_RECORD.format(tool=self.project_tool))
-        return (rules + (f"\n\n{limits}" if limits else "") + ow_hook.note(cfg) + terminal.check_note(cfg)
+        return (rules + (f"\n\n{limits}" if limits else "") + ow_hook.note(cfg, self.shell_default() if cfg.ow_hook != "off" else None)
+                + terminal.check_note(cfg)
                 + steering.docs_note(cfg, self.target))
 
     def _read_outcome(self) -> tuple[dict[str, Any] | None, str | None]:

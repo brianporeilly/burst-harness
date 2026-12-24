@@ -163,6 +163,7 @@ class ClaudeCodeEngine(TaskOutcome):
     mcp_file: str = ""
     # ow_hook's check (ow_policy.py, run as a hook) and its record, in advise and refuse; "" otherwise.
     ow_path: str = ""
+    bash_default: int | None = None  # shell_default(), once looked up
     ow_log: str = ""
     skills_dir: str = ""  # the target's copy of your skills, as a plugin
 
@@ -337,6 +338,25 @@ class ClaudeCodeEngine(TaskOutcome):
             self.target.run_shell(f"rm -rf {shlex.quote(self.project_dir)}", check=False, cwd="/")
             self.has_project_tool = False
 
+    def shell_default(self) -> int:
+        """The seconds a Bash call gets when it gives no timeout: shell_timeout when it is set (hook_settings gives
+        the Bash tool it), else the target's BASH_DEFAULT_TIMEOUT_MS, at most its BASH_MAX_TIMEOUT_MS (Claude
+        Code's own 10 minutes when unset): the sandbox image's is 30 minutes. Claude Code's own 2 minutes
+        without either."""
+        cfg = self.ctx.cfg
+        if cfg.shell_timeout != ow_hook.DEFAULT_SHELL_TIMEOUT:
+            return cfg.shell_timeout
+        if self.bash_default is None:
+            found = self.target.run_shell('printf "%s,%s" "${BASH_DEFAULT_TIMEOUT_MS:-}" "${BASH_MAX_TIMEOUT_MS:-}"',
+                                          check=False, cwd="/")
+            given, _, most = found.stdout.strip().partition(",") if found.returncode == 0 else ("", "", "")
+            if given.isdigit() and int(given) > 0:
+                cap = int(most) if most.isdigit() and int(most) > 0 else BASH_MAX_MS
+                self.bash_default = max(1, min(int(given), cap) // 1000)
+            else:
+                self.bash_default = ow_hook.DEFAULT_SHELL_TIMEOUT
+        return self.bash_default
+
     def hook_settings(self) -> str:
         cfg = self.ctx.cfg
         command = shlex.join([
@@ -351,7 +371,7 @@ class ClaudeCodeEngine(TaskOutcome):
             # refuse: before the command, as the git rules are; advise: after it, adding to its result.
             phase, event = ("pre", "PreToolUse") if cfg.ow_hook == "refuse" else ("post", "PostToolUse")
             ow = shlex.join(["python3", self.ow_path, "--mode", cfg.ow_hook, "--phase", phase, "--log", self.ow_log,
-                             "--shell-timeout", str(cfg.shell_timeout)])
+                             "--shell-timeout", str(self.shell_default())])
             settings["hooks"].setdefault(event, []).append(
                 {"matcher": "Bash", "hooks": [{"type": "command", "command": ow}]})
             if phase == "post":  # the call after a decision is noted before it runs, in either mode

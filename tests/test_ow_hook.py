@@ -252,6 +252,46 @@ def test_claude_code_is_given_the_hook_and_the_timeout_in_its_settings():
     assert "outwait" not in plain.rules()
 
 
+
+@pytest.mark.parametrize(("env", "seconds"), [
+    ("1800000,3600000", 1800),  # the sandbox image's: 30 minutes, up to an hour
+    ("1800000,", 600),  # no most of its own: Claude Code's 10 minutes
+    (",", 120),  # neither: Claude Code's own 2 minutes
+    ("soon,", 120),
+])
+def test_claude_codes_hook_and_note_take_the_bash_default_the_target_gives_it(env, seconds):
+    from harness.claude_code import ClaudeCodeEngine
+    from harness.context import HarnessContext
+    from harness.exec_target import CommandResult
+
+    class Target(FakeTarget):
+        def run_shell(self, command, *, check=True, stdin=None, cwd=None):
+            if "BASH_DEFAULT_TIMEOUT_MS" in command:
+                self.calls.append((command, stdin))
+                return CommandResult(0, env, "")
+            return super().run_shell(command, check=check, stdin=stdin, cwd=cwd)
+
+    def engine(**settings):
+        target = Target(repo="/workspace/repo")
+        found = ClaudeCodeEngine(HarnessContext(target=target, cfg=HarnessConfig(engine="claude-code", **settings),
+                                                slug="t", branch="harness/t", state_key=""))
+        found.prepare()
+        return found, target
+
+    refusing, target = engine(ow_hook="refuse")
+    settings = json.loads(refusing.hook_settings())
+    assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"].endswith(f"--shell-timeout {seconds}")
+    assert "env" not in settings  # the target's own is left as it is
+    assert f"({seconds}s unless you give it one)" in refusing.rules()
+    assert sum("BASH_DEFAULT_TIMEOUT_MS" in command for command, _ in target.calls) == 1  # looked up once
+
+    set_here, target = engine(ow_hook="refuse", shell_timeout=900)  # shell_timeout set: it is the Bash default
+    assert "(900s unless you give it one)" in set_here.rules()
+    assert not any("BASH_DEFAULT_TIMEOUT_MS" in command for command, _ in target.calls)
+    off, target = engine()
+    off.rules(), off.hook_settings()
+    assert not any("BASH_DEFAULT_TIMEOUT_MS" in command for command, _ in target.calls)  # off: never asked
+
 # --- the Strands engine, a burst at a time -------------------------------------------------------------------------
 
 
