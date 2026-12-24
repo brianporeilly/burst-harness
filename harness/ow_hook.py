@@ -7,7 +7,8 @@ The modes and what is recorded are in ow_policy.py, which the Claude Code engine
   call it gives it `shell_timeout` when the model set none, notes what the call did after the last decision,
   and asks the target's `ow suggest` about the line (in advise, refuse and run); a refusal is a Deny, advice is
   added to the call's result afterwards, and in run the line becomes ow's `line`, with time for its waits, and
-  the result says what ran. A call that ran out of time ("Execution timed out after N seconds") is
+  the result says what ran; an `ow run` of a command already running as a job waits on that job instead
+  (ow_policy.duplicate). A call that ran out of time ("Execution timed out after N seconds") is
   counted in every mode, off included: metrics' `shell_timeouts`.
 * note(): the paragraph about ow for the system prompt, in every mode but off.
 * stop_jobs(): before the harness commits, in every mode but off, any ow job still running is recorded
@@ -95,7 +96,9 @@ class OwHook(InterventionHandler):
             found, line = ow_policy.suggestions(self._ask, command)
             own = tool_input.get("timeout")
             own = own if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0 else None
-            action, text = self.record.decide(command, found, line, ow_policy.over_timeout(command, given), own)
+            starts = ow_policy.STARTS_JOB.search(command) or self.record.mode == "run" and ow_policy.STARTS_JOB.search(line)
+            now = ow_policy.running(self._ask) if starts else None
+            action, text = self.record.decide(command, found, line, ow_policy.over_timeout(command, given), own, now)
             if action == "refused":
                 return Deny(reason=text)
             if action == "advised":
@@ -104,6 +107,9 @@ class OwHook(InterventionHandler):
                 # The line's waits (100s a build in ow's own): its call is given that long, at least.
                 changes |= {"command": text, "timeout": max(given, ow_policy.line_timeout(text))}
                 self.advice[str(use.get("toolUseId"))] = ow_policy.ran_as(text)
+            if action == "rewaited":
+                changes |= {"command": text, "timeout": max(given, ow_policy.line_timeout(text))}
+                self.advice[str(use.get("toolUseId"))] = ow_policy.rewaited(self.record.decisions[-1]["job"], text)
             if action == "lengthened":
                 changes["timeout"] = max(given, ow_policy.line_timeout(command))
                 self.advice[str(use.get("toolUseId"))] = ow_policy.lengthened(changes["timeout"])

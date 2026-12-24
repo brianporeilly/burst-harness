@@ -28,7 +28,7 @@
   shell_timeouts       shell calls that ran out of time: {count, seconds} (the seconds each was allowed, summed); None
                        for an engine whose shell calls the harness doesn't see (Claude Code, Codex)
   ow                   ow_hook's checks (ow_policy.py): {mode, advised, refused, overrode, rewritten,
-                       lengthened, no_line, set_aside, next: {ow, same, other},
+                       lengthened, rewaited, no_line, set_aside, next: {ow, same, other},
                        decisions: [{action, code, command, next}], left_running: [{id, argv, seconds, stopped}]};
                        None when ow_hook is off and no ow job was left running
 
