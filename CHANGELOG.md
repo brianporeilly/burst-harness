@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.92.1 (2026-12-25)
+
+### Bug Fixes
+
+- **agent**: The cycle check counts a call that differs only in its numbers as a repeat
+  ([#126](https://github.com/brianporeilly/burst-harness/pull/126),
+  [`9044710`](https://github.com/brianporeilly/burst-harness/commit/9044710f44c263b9233ce6908a7627f9cbe1975d))
+
+
 ## v0.92.0 (2026-12-25)
 
 ### Features
