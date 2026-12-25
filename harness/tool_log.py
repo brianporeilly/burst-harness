@@ -9,8 +9,8 @@ the call runs, the harness prints what it was and, when it has run, how it went:
 
 A shell's command; a file tool's path (its contents left out), with its numbers (a range, an offset); anything
 else as compact JSON. Newlines are collapsed and the line is cut at `tool_log_chars` (0: neither line). A call
-repeats one made before when it is the same tool with the same input, a browser's element references aside: what
-the cycle check counts (loops.Cycles), so a loop shows at a glance. Tokens the harness sends (git's, a forge's)
+repeats one made before when it is the same tool with the same input, a browser's element references and its
+numbers aside: what the cycle check counts (loops.Cycles), so a loop shows at a glance. Tokens the harness sends (git's, a forge's)
 and a URL's credentials are masked; a secret written into a command is not, short of the cut.
 
 The `Tool #N` line is Strands' own, kept as it is: local-llm-benchmark reads it. These lines start indented, so
@@ -76,7 +76,7 @@ class ToolLog:
         self.times: dict[str, int] = {}  # each call, by what it was: how often it has been made
 
     def line(self, number: Any, name: str, tool_input: Any) -> str:
-        call = loops._key(name, loops._unref(tool_input))
+        call = loops.same_call(name, tool_input)
         self.times[call] = times = self.times.get(call, 0) + 1
         first = self.first.setdefault(call, number)
         again = f"  (same as #{first}, {_nth(times)} time)" if times > 1 else ""

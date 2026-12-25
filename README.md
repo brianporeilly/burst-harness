@@ -550,16 +550,19 @@ working and every reply different: the same few calls over and over (a
 browser's snapshot, click and fill form, 400 times in a run that went on for
 2.5 hours). A call repeats when the same tool had the same input before,
 whatever came of it, a browser's element references aside (each snapshot
-renumbers them); the harness's own record tools don't count, so obeying a
-nudge to record doesn't hide a cycle. When at least `cycle_ratio` (0.6) of the
+renumbers them), and every number in it aside: writing and running the same
+probe program as `/tmp/probe5.rs`, `probe6.rs`, on to `probe990.rs`, is going
+round too. The harness's own record tools don't count, so obeying a nudge to
+record doesn't hide a cycle. When at least `cycle_ratio` (0.6) of the
 last `cycle_window` (50) calls repeat, the next tool result tells the model to
 step back, and the window starts afresh; the `cycle_stop`-th time (3; 0 for
 never), the agent stops as for a loop. `cycle_window = 0` turns it off. It's a
 window rather than "since anything new" so that one call differing each time
-(a CAPTCHA answer guessed afresh) doesn't hide a cycle, and reading a long file
-a chunk at a time isn't one. Replayed over 422 earlier runs, it stopped 6, all
-stuck (the 2.5-hour one at call 204), and no good run; one notch looser
-stopped good runs.
+(a CAPTCHA answer guessed afresh) doesn't hide a cycle, while reading a long
+file a chunk at a time only counts as one past 31 chunks in 50 calls. Replayed
+over 422 earlier runs, it stopped 6, all stuck (the 2.5-hour one at call 204),
+and no good run; one notch looser stopped good runs. Numbers aside, replayed
+over 769 runs, it stopped 3 more, all failed ones, and no good run more.
 
 **What each tool call was, in the log.** Under Strands' `Tool #N: name` line,
 the harness prints what the call was (a shell's command, a file tool's path,
