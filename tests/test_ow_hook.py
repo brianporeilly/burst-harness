@@ -113,6 +113,9 @@ def test_the_waits_in_a_line_are_added_up_by_their_own_timeouts():
     assert waits("if ow wait f --timeout 30s; then\n  ow wait g --timeout 500ms; fi") == 30.5
     assert waits("x=$(ow run --name f --quiet -- make) && ow wait \"$x\" --timeout 100s") == 100
     assert waits("ow wait f --timeout none") == float("inf")
+    # Repeated, the last one counts, as ow takes it: an appended limit shortens the wait.
+    assert waits("ow run --timeout none --name t --wait --timeout 100s -- make test") == 100
+    assert waits("ow wait f --timeout=50s --timeout 300s") == 300
     # Waits for nothing: a run that doesn't wait, a wait in the background, ow in text, a line that can't be read.
     for line in ("ow run --name f -- make --timeout 900", "ow wait f --timeout 1h &", "echo ow wait f",
                  "grep 'ow wait' x", "cargo test", "echo 'unclosed"):

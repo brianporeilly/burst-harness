@@ -118,12 +118,14 @@ def _seconds(text: str) -> float | None:
 
 
 def _timeout(options: list[str]) -> float:
+    """The --timeout the options give: the last one, as ow takes it (0.3.0: a repeated one is no error)."""
+    found = WAIT_DEFAULT
     for i, option in enumerate(options):
         value = option[len("--timeout="):] if option.startswith("--timeout=") else (
             options[i + 1] if option == "--timeout" and i + 1 < len(options) else None)
         if value is not None and (seconds := _seconds(value)) is not None:
-            return seconds
-    return WAIT_DEFAULT
+            found = seconds
+    return found
 
 
 def waits(command: str) -> float:
