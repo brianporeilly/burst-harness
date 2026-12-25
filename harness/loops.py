@@ -22,17 +22,23 @@ code is not 0. A call that succeeds is never counted, however often it is repeat
 Cycles (`cycle_window`, `cycle_ratio`, `cycle_stop`) are a loop with every call working and every reply different:
 the same few calls over and over (a browser's snapshot, click, fill form, 400 times over, in a run that went on for
 2.5 hours). Neither count above sees it. A call repeats when the same tool was called with the same input before,
-whatever came of it, a browser's element references aside (each snapshot renumbers them: e16, then f96e16, f97e16); the harness's own record tools (record_progress...) are left out, so obeying a nudge to
-record doesn't hide the cycle. When at least cycle_ratio of the last cycle_window calls repeat, the model is told
+whatever came of it, a browser's element references aside (each snapshot renumbers them: e16, then f96e16, f97e16),
+and every number in it aside: a model writing and running the same probe program as /tmp/probe5.rs, probe6.rs, on
+to probe990.rs (1,432 shell calls in 120 minutes, every one different and working) is going round too. The
+harness's own record tools (record_progress...) are left out, so obeying a nudge to record doesn't hide the
+cycle. When at least cycle_ratio of the last cycle_window calls repeat, the model is told
 to step back, and the window starts afresh; at the cycle_stop-th time, the agent is stopped as for a loop. A window
 rather than "since anything new": a cycle with one call that differs each time (a CAPTCHA answer guessed afresh) is
-still a cycle, and reading a long file a chunk at a time is not one.
+still a cycle, while reading a long file a chunk at a time (each chunk the same call, numbers aside) takes more
+than cycle_ratio of a window in chunks to look like one: 31 in 50 calls.
 
 Replayed over 422 local-llm-benchmark runs (21,488 tool calls), window 50, ratio 0.6, stop at the 3rd: it stopped
 6 runs, all stuck (the same `ls` 380 times, `pytest -v` 72 times, finish_with_pr with one body 44 times, a tracker
 down on purpose, two CAPTCHA loops; the 150-minute one at call 204 of 1,255), and no good run. It warned some good
 ones (browser runs re-snapshotting, finish_with_pr retried until it went through) and they went on. One notch
-looser (ratio 0.5, window 30) stopped good runs, as did stopping at the 2nd warning.
+looser (ratio 0.5, window 30) stopped good runs, as did stopping at the 2nd warning. Numbers aside, replayed over
+769 runs' transcripts (37,023 calls, each run's last window of them): 3 more stopped, all failed ones, and no good
+run more.
 
 Repeats (`repeat_notice`) are the other kind of loop: every call succeeds and differs, but the replies keep
 restating the same thing ("the picture is now clear: X is done, this session's job is Y..."), each restatement
@@ -75,6 +81,9 @@ ELEMENT_REF = re.compile(r"^(f\d+)?e\d+$")
 REF_FIELDS = frozenset({"ref", "target"})
 
 
+NUMBER = re.compile(r"\d+")
+
+
 def _unref(value: Any) -> Any:
     """A tool's input with a browser's element references (in "ref" and "target") as "#"."""
     if isinstance(value, dict):
@@ -83,6 +92,25 @@ def _unref(value: Any) -> Any:
     if isinstance(value, list):
         return [_unref(v) for v in value]
     return value
+
+
+def _numberless(value: Any) -> Any:
+    """A tool's input with every number in it as "#": in its text, and a number of its own (an offset)."""
+    if isinstance(value, str):
+        return NUMBER.sub("#", value)
+    if isinstance(value, dict):
+        return {k: _numberless(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_numberless(v) for v in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return "#"
+    return value
+
+
+def same_call(name: str, tool_input: Any) -> str:
+    """What a call was, for the cycle check and the tool log's "same as": its tool and input, a browser's element
+    references and every number aside (/tmp/probe5.rs, then /tmp/probe6.rs, is the same call)."""
+    return _key(name, _numberless(_unref(tool_input)))
 
 
 # The harness's own record tools: called again and again by design (and when nudged), so they neither make nor
@@ -166,7 +194,7 @@ class Cycles:
         """Count a call. The how-many-th cycle this call completes (the model should be told), or 0."""
         if not self.window or name in RECORD_TOOLS:
             return 0
-        call = _key(name, _unref(tool_input))
+        call = same_call(name, tool_input)
         self.recent.append(call in self.made)
         self.made.add(call)
         del self.recent[:-self.window]

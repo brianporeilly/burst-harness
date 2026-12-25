@@ -183,17 +183,38 @@ def test_calls_going_round_in_a_cycle_are_found_though_each_works():
 
 
 def test_work_that_moves_on_is_not_a_cycle():
-    cfg = HarnessConfig(cycle_window=12, cycle_ratio=0.8, cycle_stop=2)
-    chunks = loops.Loops(cfg)  # reading a long file a chunk at a time
-    for n in range(100):
+    chunks = loops.Loops(HarnessConfig())  # reading a long file a chunk at a time, among other work
+    for n in range(30):
         chunks.note("shell", {"command": f"sed -n {n * 50 + 1},{n * 50 + 50}p src/sim.rs"}, _ok())
+        chunks.note("sandbox_read", {"path": f"src/part_{'abcdefghijklmnopqrstuvwxyz'[n % 26]}.rs", "offset": n}, _ok())
         assert chunks.cycled == 0
-    edits = loops.Loops(cfg)  # an edit, then the same test run, again and again: half of it new
-    for n in range(100):
-        edits.note("edit", {"path": "src/sim.rs", "old": f"v{n}", "new": f"v{n + 1}"}, _ok())
+    words = "parse fold merge split rank score tally clamp round scale".split()
+    edits = loops.Loops(HarnessConfig(cycle_window=12, cycle_ratio=0.8, cycle_stop=2))  # an edit, then the same
+    for n in range(100):  # test run, again and again: half of it new
+        edits.note("edit", {"path": "src/sim.rs", "old": f"fn {words[n % 10]}_{words[n // 10]}",
+                            "new": f"fn {words[n // 10]}_{words[n % 10]}_v"}, _ok())
         edits.note("shell", {"command": "cargo test -q"}, _ok())
-        assert edits.cycled == 0
+        assert edits.cycled == 0, n
     assert chunks.reason == edits.reason == ""
+
+
+def test_the_same_call_with_a_number_changed_is_a_cycle():
+    """local-llm-benchmark's rs-10 run: the same probe program written and run as /tmp/probe5.rs, probe6.rs, on to
+    probe990.rs, 1,432 shell calls in 120 minutes, every one different and working."""
+    watch = loops.Loops(HarnessConfig())
+    for n in range(5, 1000):
+        program = f"fn main() {{ let fee = ({n} * 30 + 5_000) / 10_000; println!(\"{{fee}}\"); }}"
+        watch.note("sandbox_shell", {"command": f"cat > /tmp/probe{n}.rs <<'EOF'\n{program}\nEOF\n"
+                                                f"rustc -O -o /tmp/probe{n} /tmp/probe{n}.rs && /tmp/probe{n}",
+                                     "timeout": 60 + n}, _ok())
+        if watch.reason:
+            break
+    assert watch.reason.startswith("going round in a cycle: 3 times") and n < 5 + 160
+    assert loops.same_call("read", {"path": "a1.rs", "offset": 10}) == loops.same_call("read", {"path": "a22.rs",
+                                                                                                "offset": 90})
+    assert loops.same_call("read", {"path": "a.rs", "offset": True}) != loops.same_call("read", {"path": "a.rs",
+                                                                                                 "offset": 1})
+    assert loops.same_call("read", {"path": "a.rs"}) != loops.same_call("read", {"path": "b.rs"})
 
 
 def test_cycles_can_be_turned_off():
