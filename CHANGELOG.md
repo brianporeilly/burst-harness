@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.92.0 (2026-12-25)
+
+### Features
+
+- **agent**: Outwait 0.3.0 in the sandbox, and ow_hook tells ow when Claude Code runs a call in the
+  background ([#125](https://github.com/brianporeilly/burst-harness/pull/125),
+  [`17d2452`](https://github.com/brianporeilly/burst-harness/commit/17d2452a1923f490d30618f567edb78460671269))
+
+
 ## v0.91.1 (2026-12-24)
 
 ### Bug Fixes
