@@ -3,6 +3,7 @@ fake `ow` standing in for outwait."""
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -450,6 +451,28 @@ def test_claude_codes_hook_checks_waits_against_the_calls_timeout_but_not_in_the
     assert hook(timeout=400_000).returncode == 0  # the call's own, in milliseconds
     assert hook(timeout=100_000).returncode == 2
     assert hook(run_in_background=True).returncode == 0  # returns at once: nothing to outlast
+
+
+def test_claude_codes_hook_tells_ow_when_the_call_runs_in_the_background(tmp_path, fake_ow):
+    # ow lets a wait loop or a sleep pass in the background, and still refuses a filtered build there.
+    asked = []
+    ow_policy.suggestions(lambda shell: (asked.append(shell), (0, ""))[1], LOOP, background=True)
+    assert asked == [f"ow suggest --json --background -- {shlex.quote(LOOP)}"]
+    log = tmp_path / "ow-log.jsonl"
+    log.write_text("")
+
+    def hook(**tool_input):
+        return subprocess.run([sys.executable, ow_policy.__file__, "--mode", "refuse", "--phase", "pre",
+                               "--log", str(log)],
+                              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": FILTERED, **tool_input}}),
+                              capture_output=True, text=True)
+
+    assert hook(run_in_background=True).returncode == 2
+    assert hook().returncode == 2
+    hook(run_in_background="yes")  # only true is the background (the third try, let through)
+    suggests = [args for args in fake_ow() if args[:1] == ["suggest"]]
+    assert suggests == [["suggest", "--json", "--background", "--", FILTERED],
+                        ["suggest", "--json", "--", FILTERED], ["suggest", "--json", "--", FILTERED]]
 
 
 def test_jobs_left_running_are_not_looked_for_with_ow_hook_off_or_without_ow():
