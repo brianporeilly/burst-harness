@@ -608,7 +608,9 @@ when none is given). Waits as long as the shell call's timeout or longer would
 be cut off before `ow` reports, so `advise` and `refuse` treat that as one more
 suggestion (`wait_over_timeout`), and `run` gives the call the time instead, up
 to 30 minutes (`lengthened`). On Claude Code a call run in the background is
-left out of this, since it returns at once.
+left out of this, since it returns at once, and `ow` is told it runs there
+(`ow suggest --background`): a wait loop or a sleep passes, while a filtered
+build is still caught.
 
 A line whose `ow run` starts a command already running as an `ow` job in the
 same directory would have two runs of it compete for the machine

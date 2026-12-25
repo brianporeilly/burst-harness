@@ -83,10 +83,14 @@ def check_mode(mode: str) -> str:
     return mode
 
 
-def suggestions(run: Callable[[str], tuple[int, str]], command: str) -> tuple[list[dict[str, Any]], str]:
+def suggestions(run: Callable[[str], tuple[int, str]], command: str, *,
+                background: bool = False) -> tuple[list[dict[str, Any]], str]:
     """ow's suggestions for one line, and its `line` to run instead ("" when it gives none); `run(shell)` gives a
-    shell command's exit code and output. Nothing when it has no suggestion, or the check could not be made."""
-    code, out = run(f"ow suggest --json -- {shlex.quote(command)}")
+    shell command's exit code and output. Nothing when it has no suggestion, or the check could not be made.
+    `background`: the line runs in the background (Claude Code's run_in_background), where ow lets wait loops and
+    sleeps pass."""
+    flags = " --background" if background else ""
+    code, out = run(f"ow suggest --json{flags} -- {shlex.quote(command)}")
     if code != 1:  # 0: nothing to suggest; anything else: no ow, or it failed
         return [], ""
     try:
@@ -114,12 +118,14 @@ def _seconds(text: str) -> float | None:
 
 
 def _timeout(options: list[str]) -> float:
+    """The --timeout the options give: the last one, as ow takes it (0.3.0: a repeated one is no error)."""
+    found = WAIT_DEFAULT
     for i, option in enumerate(options):
         value = option[len("--timeout="):] if option.startswith("--timeout=") else (
             options[i + 1] if option == "--timeout" and i + 1 < len(options) else None)
         if value is not None and (seconds := _seconds(value)) is not None:
-            return seconds
-    return WAIT_DEFAULT
+            found = seconds
+    return found
 
 
 def waits(command: str) -> float:
@@ -461,7 +467,8 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
         own = given / 1000 if isinstance(given, (int, float)) and given > 0 else None
         timeout = own or args.shell_timeout
         # In the background, the call returns at once: its waits outlast nothing.
-        over = None if tool_input.get("run_in_background") else over_timeout(str(command), timeout)
+        background = tool_input.get("run_in_background") is True
+        over = None if background else over_timeout(str(command), timeout)
     except (ValueError, AttributeError):
         return 0
     if not isinstance(command, str) or not command.strip():
@@ -478,7 +485,7 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     aside = len(record.set_aside)
     now = running(run, str(event.get("cwd") or os.getcwd()), started=args.phase == "post") \
         if checked and STARTS_JOB.search(command) else None
-    action, text = record.decide(command, suggestions(run, command)[0], over=over, own_timeout=own, now=now) \
+    action, text = record.decide(command, suggestions(run, command, background=background)[0], over=over, own_timeout=own, now=now) \
         if checked else ("", "")
     new += [{"set_aside": code} for code in record.set_aside[aside:]]
     if action:

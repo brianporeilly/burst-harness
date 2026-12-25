@@ -38,11 +38,11 @@
 # nothing in here can push or exfiltrate a token.
 # outwait (`ow`): long commands run as jobs that keep their exit code and all
 # their output, and `ow suggest`, which the harness's ow_hook asks about the
-# agent's shell commands (harness/ow_policy.py). No release of it yet, so it is
-# built from a pinned commit, in a stage of its own: the image keeps only the
-# binary.
+# agent's shell commands (harness/ow_policy.py). Built from a release's commit
+# (v0.3.0; a commit, as a tag can move), in a stage of its own: the image keeps
+# only the binary.
 FROM registry.fedoraproject.org/fedora:44 AS outwait
-ARG OUTWAIT_COMMIT=b16d4aa1f2232d6fc69ffff24ecbf40be407d133
+ARG OUTWAIT_COMMIT=6f2272d81db7c356caac0d26573c690854ed12d5
 RUN dnf -y install cargo gcc git && dnf clean all \
  && cargo install --locked --root /opt/outwait \
       --git https://github.com/brianporeilly/outwait --rev "$OUTWAIT_COMMIT" outwait \

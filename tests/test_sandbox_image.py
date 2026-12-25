@@ -143,7 +143,7 @@ def test_gradle_is_left_alone_without_a_java_or_a_proxy(tmp_path):
 
 
 def test_ow_is_built_from_a_pinned_commit_and_only_its_binary_kept():
-    """outwait has no release yet: a stage of its own builds it, and the sandbox copies just `ow` (ow_hook)."""
+    """A stage of its own builds outwait from a release's commit, and the sandbox copies just `ow` (ow_hook)."""
     assert re.search(r"^ARG OUTWAIT_COMMIT=[0-9a-f]{40}$", CONTAINERFILE, re.MULTILINE)
     sandbox = CONTAINERFILE.split("AS sandbox\n", 1)[1].split("\nFROM ", 1)[0]
     assert "COPY --from=outwait /opt/outwait/bin/ow /usr/local/bin/ow" in sandbox
