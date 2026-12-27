@@ -450,6 +450,11 @@ question again. Exit status `0` when it was answered; the last line is
   creation, force-pushes to protected branches, and `reset --hard` on them.
   Denials return to the model as correctable errors — through a Strands
   intervention, or as a Claude Code `PreToolUse` hook (the same file, uploaded).
+- **Pushes without force.** The harness never force-pushes. When the agent has rebased or amended commits already
+  pushed, it joins the old ones with a merge commit that keeps the branch's files as they are, and pushes that. It
+  does so only when everything on the remote branch was in the sandbox before the rewrite. If someone else has pushed
+  since, the run ends `push_failed`, with its sandbox kept, for you to settle. To bring a task's branch up to date
+  yourself, ask it to merge the base rather than rebase.
 - **No stranded work.** A run that ends with a dirty tree and no terminal state
   is re-prompted (up to `max_fixup_attempts`) to commit or pause.
 

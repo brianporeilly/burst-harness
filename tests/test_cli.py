@@ -97,6 +97,13 @@ def test_session_needs_a_name_and_a_container_runtime_or_agent_sandbox(monkeypat
         cli.main(["--target", "agent-sandbox", "--namespace", "s", "session", "reap"])
 
 
+def test_a_sessions_agent_is_not_a_model_profile(monkeypatch):
+    given = {}
+    monkeypatch.setattr(cli.session, "start", lambda cfg, name, **options: given.update(options, profile=cfg.agent) or "up")
+    assert cli.main(["--target", "podman", "session", "start", "x", "--agent", "claude-code"]) == 0
+    assert given["agent"] == "claude-code" and not given["profile"]
+
+
 def test_a_stopped_run_says_so_rather_than_ending_in_a_traceback(capsys, monkeypatch):
     def interrupted(args):
         raise KeyboardInterrupt

@@ -47,6 +47,8 @@ SYSTEM_PROMPT = """You are a coding agent working in one git repository on one t
 
 Working in: {repo}
 Branch: {branch} — already created from {remote}/{base} by the harness. Do not create or switch branches.
+To take in newer commits from {remote}/{base}, merge it. Don't rebase or amend commits already pushed: the harness \
+pushes without force.
 Task document: {doc}
 
 How to work:
@@ -68,6 +70,8 @@ PROJECT_SYSTEM_PROMPT = """You are a coding agent working in one git repository 
 
 Working in: {repo}
 Branch: {branch} — already created from {remote}/{base} by the harness. Do not create or switch branches.
+To take in newer commits from {remote}/{base}, merge it. Don't rebase or amend commits already pushed: the harness \
+pushes without force.
 
 This repo is a project with a plan. PLAN.md is the contract: the goal, the design, and a roadmap of milestones, each with acceptance criteria (Accept items, M3.1, M3.2...). PROGRESS.md says where the work stands, DECISIONS.md why things are as they are, BACKLOG.md what is out of scope. These files and git are the whole record: the next session has nothing else.
 
