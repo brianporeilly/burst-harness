@@ -232,8 +232,17 @@ class TaskRunner:
 
     # --- what the API does ---
 
-    def tasks(self) -> list[dict[str, Any]]:
-        return [_summary(r) | {"wait": self._waiting_for(r)} for r in self._records()]
+    def tasks(self, *, made_with: str = "") -> list[dict[str, Any]]:
+        """Every task, or those a limited token made (its id)."""
+        return [_summary(r) | {"wait": self._waiting_for(r)} for r in self._records()
+                if not made_with or _token(r).get("id") == made_with]
+
+    def made_with(self, slug: str, token: str) -> bool:
+        """Whether a limited token (its id) made this task."""
+        try:
+            return _token(self._read(slug)).get("id") == token
+        except TasksError:
+            return False
 
     def _waiting_for(self, record: dict[str, Any]) -> str:
         """What a queued task is waiting for, or "": a model server (server_wait), or a slot while `limit` tasks
@@ -243,10 +252,25 @@ class TaskRunner:
         if record.get("server_wait"):
             return f"its model server: {record['server_wait']}"
         running = sorted(self.running)
+        if mine := self._token_full(record):
+            return (f"its token: {_token(record)['name']} runs {_token(record)['max_tasks']} at a time, and "
+                    f"{', '.join(mine)} {'is' if len(mine) == 1 else 'are'} running")
         if len(running) >= self.limit:
             return (f"a task slot: {self.limit} at a time (ORCHESTRATOR_TASK_LIMIT), and "
                     f"{', '.join(running)} {'is' if len(running) == 1 else 'are'} running")
         return ""
+
+    def _token_full(self, record: dict[str, Any]) -> list[str]:
+        """The running tasks of the limited token that made this one, when they are as many as it may run."""
+        token = _token(record)
+        if not token:
+            return []
+        mine = []
+        for slug in sorted(self.running):
+            with contextlib.suppress(TasksError):
+                if _token(self._read(slug)).get("id") == token["id"]:
+                    mine.append(slug)
+        return mine if len(mine) >= token["max_tasks"] else []
 
     def in_thread(self, channel: str, thread: str) -> str | None:
         """The task started from this Slack thread, or told in it, if any."""
@@ -263,7 +287,9 @@ class TaskRunner:
         return {**record, "wait": self._waiting_for(record), "attention": attention(record),
                 "output": _tail(output) if output.is_file() else None}
 
-    def create(self, raw: dict[str, Any], *, user: str = "", slack: dict[str, str] | None = None) -> dict[str, Any]:
+    def create(self, raw: dict[str, Any], *, user: str = "", slack: dict[str, str] | None = None,
+               token: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Queue a new task. `token`: the limited API token it is made with (tokens.py), which has checked `raw`."""
         prompt = str(raw.get("prompt") or "").strip()
         if not prompt:
             raise TasksError("Say what to do: a prompt.")
@@ -334,6 +360,9 @@ class TaskRunner:
             "branch": self.base.branch_prefix + slug if url else None, "created": _now(), "created_by": user,
             "state": "queued", "queued": time.time_ns(), "pr": None, "message": None, "restarts": 0, "bursts": [],
             "sandbox": None, "said": None, "slack": slack,
+            # The limited token that made it: the only tasks that token sees, and how many of them run at once.
+            "token": {"id": token["id"], "name": token["name"], "max_tasks": token["limits"]["max_tasks"]}
+            if token else None,
             # Told in Slack when a burst ends: a task from Slack is told in its own thread anyway.
             "notify": bool(raw.get("notify")) and slack is None, "dm": [],
         }
@@ -910,6 +939,8 @@ class TaskRunner:
             for record in queued:
                 if len(self.running) >= self.limit:
                     break
+                if self._token_full(record):
+                    continue
                 why = self.servers.take(f"task {record['slug']}", self._models(record))
                 if why:
                     if record.get("server_wait") != why:
@@ -1095,7 +1126,9 @@ class TaskRunner:
         review = bool(record.get("review")) and not record["review"].get("replay")
         values = granted(credentials.for_task(cfg) + (credentials.reviewer_tokens(cfg) if review else []))
         if not record.get("repo"):
-            return values  # a question clones nothing of its own
+            # A question clones nothing of its own. A limited token's gets no forge's token: with one, it could
+            # read repos the token doesn't name.
+            return without_forges(cfg, values) if _token(record) else values
         return own_forge(cfg, record["repo"], values, record.get("git_credential") or "",
                          (record.get("reviewer_credential") or "") if review else "")
 
@@ -1436,16 +1469,21 @@ def _credential(raw: dict[str, Any], key: str, url: str | None) -> str:
     return name
 
 
+def without_forges(cfg: HarnessConfig, values: dict[str, str]) -> dict[str, str]:
+    """`values` with every forge's token taken out."""
+    every = set(credentials.GIT) | {var for found in forge.forges(cfg)
+                                    for var in (*found.token_vars, *found.reviewer_vars)}
+    return {name: value for name, value in values.items() if name not in every}
+
+
 def own_forge(cfg: HarnessConfig, repo: str, values: dict[str, str], git_credential: str = "",
               reviewer_credential: str = "") -> dict[str, str]:
     """`values` with every forge's token taken out except the repo's own forge's. The token (and the reviewer's)
     is taken from git_credential (reviewer_credential) when given, and is left out when that has no value,
     rather than falling back to the forge's own."""
     home = forge.for_url(cfg, repo)
-    every = set(credentials.GIT) | {var for found in forge.forges(cfg)
-                                    for var in (*found.token_vars, *found.reviewer_vars)}
     own = (set(home.token_vars) | set(home.reviewer_vars)) if home else set()
-    kept = {name: value for name, value in values.items() if name not in every or name in own}
+    kept = without_forges(cfg, values) | {name: value for name, value in values.items() if name in own}
     if home is not None:
         for chosen, names in ((git_credential, home.token_vars), (reviewer_credential, home.reviewer_vars)):
             if chosen:
@@ -1454,6 +1492,11 @@ def own_forge(cfg: HarnessConfig, repo: str, values: dict[str, str], git_credent
                 if value := credentials.get(chosen):
                     kept[names[0]] = value
     return kept
+
+
+def _token(record: dict[str, Any]) -> dict[str, Any]:
+    """The limited token a task was made with: its id, name and max_tasks, or {}."""
+    return record.get("token") or {}
 
 
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
