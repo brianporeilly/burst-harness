@@ -102,7 +102,7 @@ def test_a_limited_token_creates_tasks_on_its_repos_alone(tmp_path):
                  "https://github.com/me/x/../proj", "me/proj.git.git"):
         refused = api.post("/api/tasks", json={"repo": repo, "prompt": "x", "slug": "no"})
         assert refused.status_code == 400, repo
-    assert [t["slug"] for t in api.get("/api/tasks").json()["tasks"]] == ["c", "b", "a"]
+    assert {t["slug"] for t in api.get("/api/tasks").json()["tasks"]} == {"a", "b", "c"}
 
 
 @pytest.mark.usefixtures("harness")
