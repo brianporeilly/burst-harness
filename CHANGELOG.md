@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.93.0 (2026-12-27)
+
+### Features
+
+- **orchestrator**: Limited API tokens, for some repos and only the tasks they create
+  ([#128](https://github.com/brianporeilly/burst-harness/pull/128),
+  [`a67b451`](https://github.com/brianporeilly/burst-harness/commit/a67b451e6688b8a574c37da11653e440c4f34f24))
+
+
 ## v0.92.2 (2026-12-27)
 
 ### Bug Fixes
