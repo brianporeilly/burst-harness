@@ -1036,7 +1036,7 @@ def cmd_session(args: argparse.Namespace) -> int:
         if args.action == "start":
             print(sessions.start(cfg, args.name, port=args.port or 0, bind=args.bind or "", config_file=args.opencode_config or "",
                                 terminal=args.terminal, terminal_port=args.terminal_port or 0,
-                                idle=args.idle, lifetime=args.lifetime, agent=args.agent,
+                                idle=args.idle, lifetime=args.lifetime, agent=args.session_agent,
                                 allow=tuple(h.strip() for h in args.allow.split(",") if h.strip())
                                 if args.allow is not None else None))
         elif args.action == "stop":
@@ -1426,7 +1426,8 @@ def main(argv: list[str] | None = None) -> int:
     sess.add_argument("--port", type=int, help="Host port for the UI (default: a free one, then the same one).")
     sess.add_argument("--bind", help="Host address the UI listens on (default 127.0.0.1; a LAN address or "
                                      "0.0.0.0 to reach it from other machines).")
-    sess.add_argument("--agent", choices=session.AGENTS,
+    # Its own dest: `agent` is the global --agent, a model profile's name.
+    sess.add_argument("--agent", dest="session_agent", choices=session.AGENTS,
                       help="Use opencode's web UI or a browser terminal running Claude Code or Codex. "
                            "Default: as the session was last started; opencode for a new one.")
     sess.add_argument("--allow", help="The session's own allowlist entries, comma-separated (host or host:port), "

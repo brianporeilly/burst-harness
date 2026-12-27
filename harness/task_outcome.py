@@ -14,6 +14,7 @@ OUTCOME_PATH = ".harness/outcome.json"
 RULES = """You are working on one task in a git repository, driven by burst-harness.
 
 Branch: {branch} -- already created from {remote}/{base}. Do not create or switch branches, and do not push: the harness commits, pushes, and opens pull requests.
+To take in newer commits from {remote}/{base}, merge it. Do not rebase or amend commits already pushed: the harness pushes without force.
 
 Task document: {doc} -- committed, and the authoritative record of this task. Read it first and trust it over re-deriving context from the codebase. Keep it current as you work, in its existing sections: Goal, Constraints, Done (outcomes, terse), Decisions (why), Open questions, Next step (one item). Keep it under {cap} bytes: summarise rather than append.
 

@@ -75,3 +75,72 @@ def test_clone_start_and_sync(origin, tmp_path):
     assert "up to date" in git.sync_branch(fresh, "harness/t", remote="origin")
     assert git.current_branch(fresh) == "harness/t"
     assert (tmp_path / "fresh" / "f").read_text() == "x"
+
+
+def pushed_then_rebased(origin, tmp_path):
+    """A branch pushed with one commit, then rebased onto a main that has moved: its pushed commit is rewritten."""
+    work = tmp_path / "work"
+    sh_git(tmp_path, "clone", "-q", str(origin), str(work))
+    target = LocalTarget(repo=str(work))
+    git.start_branch(target, "harness/t", base="main", remote="origin")
+    (work / "f").write_text("ours\n")
+    git.commit_all(target, "work")
+    git.push(target, "harness/t", remote="origin")
+    other = tmp_path / "other"
+    sh_git(tmp_path, "clone", "-q", str(origin), str(other))
+    (other / "main.txt").write_text("moved\n")
+    sh_git(other, "add", "-A")
+    sh_git(other, "commit", "-qm", "main moves on")
+    sh_git(other, "push", "-q", "origin", "main")
+    sh_git(work, "fetch", "-q", "origin", "main")
+    sh_git(work, "rebase", "-q", "origin/main")
+    (work / "f").write_text("ours, finished\n")
+    git.commit_all(target, "finish")
+    return target, work, other
+
+
+def test_a_rebased_branch_is_pushed_by_joining_the_commits_it_rewrote(origin, tmp_path, monkeypatch):
+    target, work, _ = pushed_then_rebased(origin, tmp_path)
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)  # they would win over the identity given here
+    old, tree = git.run(target, "rev-parse", "origin/harness/t"), git.run(target, "rev-parse", "HEAD^{tree}")
+    assert "had been rewritten here" in git.push(target, "harness/t", remote="origin", name="bot", email="bot@example.com")
+    pushed = git.run(LocalTarget(repo=str(origin)), "rev-parse", "harness/t")
+    assert pushed == git.run(target, "rev-parse", "HEAD")
+    assert git.run(target, "rev-parse", "HEAD^{tree}") == tree  # the files are what the rebase left
+    assert git.run(target, "rev-parse", "HEAD^2") == old
+    assert git.run(target, "log", "-1", "--format=%an <%ae>") == "bot <bot@example.com>"
+    assert git.run(target, "diff", "--name-only", "origin/main...HEAD") == "f"  # what the PR shows
+
+
+def test_a_rebased_branch_someone_else_pushed_to_is_left_for_a_person(origin, tmp_path):
+    target, work, other = pushed_then_rebased(origin, tmp_path)
+    sh_git(other, "fetch", "-q", "origin", "harness/t")
+    sh_git(other, "switch", "-q", "harness/t")
+    (other / "theirs").write_text("a fix\n")
+    sh_git(other, "add", "-A")
+    sh_git(other, "commit", "-qm", "a person's fix")
+    sh_git(other, "push", "-q", "origin", "harness/t")
+    head = git.run(target, "rev-parse", "HEAD")
+    with pytest.raises(git.GitError, match="rejected"):
+        git.push(target, "harness/t", remote="origin")
+    assert git.run(target, "rev-parse", "HEAD") == head
+
+
+def test_a_push_refused_for_another_reason_is_not_joined(origin, tmp_path):
+    work = tmp_path / "work"
+    sh_git(tmp_path, "clone", "-q", str(origin), str(work))
+    target = LocalTarget(repo=str(work))
+    git.start_branch(target, "harness/t", base="main", remote="origin")
+    (work / "f").write_text("1")
+    git.commit_all(target, "one")
+    git.push(target, "harness/t", remote="origin")
+    (work / "f").write_text("2")
+    git.commit_all(target, "two")
+    head = git.run(target, "rev-parse", "HEAD")
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho 'not today' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises(git.GitError, match="not today"):
+        git.push(target, "harness/t", remote="origin")
+    assert git.run(target, "rev-parse", "HEAD") == head

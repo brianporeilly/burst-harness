@@ -205,18 +205,46 @@ def commit_all(target: ExecTarget, message: str, *, name: str = "", email: str =
     if not is_dirty(target):
         return "Nothing to commit; working tree already clean."
     run(target, "add", "-A")
-    identity = []
-    if name:
-        identity += ["-c", f"user.name={name}"]
-    if email:
-        identity += ["-c", f"user.email={email}"]
-    run(target, *identity, "commit", "-m", message)
+    run(target, *_identity(name, email), "commit", "-m", message)
     return f"Committed: {run(target, 'log', '-1', '--pretty=%h %s')}"
 
 
-def push(target: ExecTarget, branch: str, *, remote: str, auth: Auth = ()) -> str:
-    run(target, "push", "-u", remote, branch, auth=auth)
+def push(target: ExecTarget, branch: str, *, remote: str, auth: Auth = (), name: str = "", email: str = "") -> str:
+    """Push `branch`, never with force. Refused because its pushed commits were rewritten here (a rebase, an amend),
+    it is joined to them and pushed again: see _join_rewritten."""
+    try:
+        run(target, "push", "-u", remote, branch, auth=auth)
+    except GitError:
+        old = _join_rewritten(target, branch, remote=remote, auth=auth, identity=_identity(name, email))
+        if not old:
+            raise
+        run(target, "push", "-u", remote, branch, auth=auth)
+        return (f"Pushed {branch} to {remote}. Its commits there had been rewritten here (a rebase or an amend), so a "
+                f"merge commit joins them ({old[:8]}): the files are as they were here.")
     return f"Pushed {branch} to {remote}."
+
+
+def _identity(name: str, email: str) -> list[str]:
+    return [*(("-c", f"user.name={name}") if name else ()), *(("-c", f"user.email={email}") if email else ())]
+
+
+def _join_rewritten(target: ExecTarget, branch: str, *, remote: str, auth: Auth, identity: list[str]) -> str:
+    """Merge the remote's `branch` into this one keeping this one's files (`merge -s ours`), so that a plain push
+    is a fast-forward. Returns the remote's commit, or "" having changed nothing.
+
+    Only when this branch was once at that very commit (its reflog), so everything there was here before it was
+    rewritten. Commits someone else pushed since were never here, and are left for a person.
+    """
+    if current_branch(target) != branch or target.run(["git", *auth, "fetch", remote, branch], check=False).returncode:
+        return ""
+    old = run(target, "rev-parse", "FETCH_HEAD", check=False)
+    if not old or target.run(["git", "merge-base", "--is-ancestor", old, "HEAD"], check=False).returncode != 1:
+        return ""  # nothing rewritten: the push was refused for some other reason
+    if old not in run(target, "reflog", "show", "--format=%H", f"refs/heads/{branch}", check=False).split():
+        return ""
+    message = f"Merge the commits of {branch} pushed before it was rewritten"
+    merge = target.run(["git", *identity, "merge", "--no-verify", "-s", "ours", "-m", message, old], check=False)
+    return old if merge.returncode == 0 else ""
 
 
 # https://host/owner/repo(.git), ssh://git@host/owner/repo(.git), git@host:owner/repo(.git)

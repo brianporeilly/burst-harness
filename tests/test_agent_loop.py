@@ -165,3 +165,30 @@ def test_a_refused_push_opens_no_pr_and_says_push_failed(tmp_path, origin, capsy
         assert "Could not open the PR" not in out and "the push was refused" in out
     finally:
         server.shutdown()
+
+
+def test_a_push_refused_before_the_check_and_accepted_after_is_not_push_failed(tmp_path, origin, capsys):
+    """With a check, the work is pushed before it and again at the end: only the last push says how it ended."""
+    from harness import cli
+
+    from . import fake_llama
+    from .conftest import git
+
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\n[ -e tried ] && exit 0\ntouch tried\necho 'try later' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    finish = {"tool": "finish_with_pr", "args": {"title": "Fix it", "body": "Fixed."}}
+    server, _ = fake_llama.serve([finish, {"text": "Done."}])
+    try:
+        work = tmp_path / "work"
+        git(tmp_path, "clone", "-q", str(origin), str(work))
+        config = tmp_path / "check.toml"
+        config.write_text('check_command = "true"\n')
+        args = ["--config", str(config), "--provider", "llamacpp", "--base-url",
+                f"http://127.0.0.1:{server.server_port}", "--repo", str(work)]
+        assert cli.main([*args, "start", "t1", "--task", "Fix it."]) == 0
+        out = capsys.readouterr().out
+        assert "try later" in out
+        assert json.loads(out.split("HARNESS_RESULT ", 1)[1].splitlines()[0])["state"] == "pushed_no_pr"
+    finally:
+        server.shutdown()

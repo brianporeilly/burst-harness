@@ -91,7 +91,9 @@ def _wrap_up(ctx: HarnessContext, message: str) -> list[str]:
     steps = [git.commit_all(ctx.target, message, name=cfg.git_user_name, email=cfg.git_user_email)]
     if cfg.auto_push:
         try:
-            steps.append(git.push(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth))
+            steps.append(git.push(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth,
+                                  name=cfg.git_user_name, email=cfg.git_user_email))
+            ctx.push_error = None  # an earlier push's, before the check: these commits are there now
         except git.GitError as err:
             ctx.push_error = str(err)
             steps.append(f"Push failed (work is committed locally): {err}")
