@@ -1280,6 +1280,34 @@ agent-sandbox-system burst-gateway-control -o jsonpath='{.data.token}' | base64 
   refused. The claim's pool is which kind of session it is, and starting it
   the other way is refused, as on podman. `dnf install` also needs the
   distribution's mirrors allowed (`--allow`).
+- **Claude Code from the Claude app** (`--agent claude-remote`): the session runs
+  [Remote Control](https://code.claude.com/docs/en/remote-control), so you talk
+  to it at claude.ai/code or in the Claude mobile app, and nothing of it runs on
+  your own machine. The conversations are kept by claude.ai as well as in the
+  workspace.
+  - **Log in once.** Open the session's UI, a terminal, and follow the login. It
+    has to be a claude.ai login: a `claude setup-token` token or an API key can't
+    start Remote Control, so the session is given none of the driver's.
+  - **It runs in auto mode,** within the session's allowlist.
+  - **Repos** (`--repos https://host/you/a.git=PLANNER_TOKEN,...`): each is cloned
+    at `/workspace/NAME`. After `=` comes the name of a credential holding a token
+    for it, which the gateway adds on that repo's paths for git alone, so the
+    session never sees it and can't use the forge's API. With none, a repo is
+    read as anyone would, never with the forge's own token. What the session may
+    do is what that token's user may, so give it a user that reaches only those
+    repos, and protect their main branches.
+  - **Tasks** (`--task-credential NAME`): the credential holding an orchestrator
+    API token, which the gateway adds at `orchestrator_url`
+    (`https://orchestrator.example.com`). Make it a limited one (see "API tokens").
+  - `/workspace/CLAUDE.md` tells the agent about all this. It is yours to edit; the
+    part the harness writes at each start is `/workspace/.burst-session.md`.
+  - **It stays up.** Remote Control is started again when it stops. When the
+    session's pod is replaced, because its node restarted for example, the
+    orchestrator starts the session again within a couple of minutes
+    (`orchestrator/keeper.py`). Claude Code brings its conversations back if that
+    is within about four hours. One you stopped stays stopped.
+  - `start` on a running one ends what its conversations are doing, as Remote
+    Control is started again; they come back.
 - **Not here:** `--port`, `--bind` and `--terminal-port`, which mean nothing on
   a cluster.
 

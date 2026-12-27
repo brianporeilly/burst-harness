@@ -449,10 +449,20 @@
             <option value="opencode">opencode (web UI)</option>
             <option value="claude-code">Claude Code (terminal in the browser)</option>
             <option value="codex">Codex (terminal in the browser)</option>
+            <option value="claude-remote">Claude Code, used from the Claude app</option>
           </select>
         </label>
       </div>
-      <label>Repository to clone (optional) <input type="text" name="repo_url" placeholder="https://github.com/you/repo.git"></label>
+      <div id="remote-row" class="hidden">
+        <label>Repositories (one per line: https://host/owner/repo.git, then =CREDENTIAL to name the credential with its token)
+          <textarea name="repos" placeholder="https://forge.example.com/you/notes.git=PLANNER_TOKEN"></textarea></label>
+        <label>Orchestrator token, to create tasks (a credential's name)
+          <input type="text" name="task_credential" pattern="[A-Z][A-Z0-9_]{0,63}" placeholder="none: it can't create tasks"></label>
+        <p class="muted">Put both tokens in Settings, Credentials, first. Make the orchestrator's a limited one (Settings, API
+          tokens). The gateway adds them: the session never sees them. When it is up, open it once to log in to claude.ai;
+          after that it is in the Claude app under its name.</p>
+      </div>
+      <label id="repo-row">Repository to clone (optional) <input type="text" name="repo_url" placeholder="https://github.com/you/repo.git"></label>
       <fieldset>
         <legend>Network</legend>
         <label>Egress
@@ -466,7 +476,7 @@
         </label>
         <details><summary>Defaults every session gets</summary><p class="muted" id="defaults"></p></details>
       </fieldset>
-      <fieldset>
+      <fieldset id="inject-row">
         <legend>Credentials held by the gateway (the sandbox never sees them)</legend>
         <label class="inline"><input type="checkbox" name="inject" value="git"> Git token, for the repository above</label>
         <label class="inline"><input type="checkbox" name="inject" value="model"> Model key (Anthropic)</label>
@@ -480,7 +490,7 @@
         <p class="muted" data-mcp-note></p>
         </div>
       </fieldset>
-      <fieldset>
+      <fieldset id="session-model-row">
         <legend>Model</legend>
         <div class="grid2">
           <label>Provider
@@ -604,6 +614,8 @@ async function loadInfo() {
   const shown = document.getElementById("version");
   shown.textContent = [v.version && "v" + v.version, rev].filter(Boolean).join(" · ");
   shown.title = [v.version && "burst-harness " + v.version, v.revision && "commit " + v.revision + (v.dirty ? ", with changes not committed" : "")].filter(Boolean).join(", ");
+  // Some kinds of session are a cluster's alone.
+  for (const option of [...form.agent.options]) if (info.agents && !info.agents.includes(option.value)) option.remove();
   const creds = document.getElementById("creds");
   const label = { git: "git token", openai_api_key: "OpenAI API key", anthropic_api_key: "Anthropic key",
                   claude_oauth_token: "Claude token", codex_subscription: "ChatGPT subscription" };
@@ -700,8 +712,8 @@ function renderDetail() {
   const rows = facts.map(([k, v]) => el("tr", {}, el("th", {}, k), el("td", {}, v)));
   if (running && s.urls) {
     rows.unshift(el("tr", {}, el("th", {}, "Open"), el("td", {}, el("div", { class: "row" },
-      el("a", { class: "button primary", href: s.urls.ui, target: "_blank", rel: "noopener" }, ({ "claude-code": "Claude Code", codex: "Codex" })[s.agent] || "opencode"),
-      s.urls.terminal && !["claude-code", "codex"].includes(s.agent) ? el("a", { class: "button", href: s.urls.terminal, target: "_blank", rel: "noopener" }, "Terminal") : null))));
+      el("a", { class: "button primary", href: s.urls.ui, target: "_blank", rel: "noopener" }, ({ "claude-code": "Claude Code", codex: "Codex", "claude-remote": "Log in, or see its terminal" })[s.agent] || "opencode"),
+      s.urls.terminal && !["claude-code", "codex", "claude-remote"].includes(s.agent) ? el("a", { class: "button", href: s.urls.terminal, target: "_blank", rel: "noopener" }, "Terminal") : null))));
     if (s.password && s.agent !== "codex") rows.splice(1, 0, el("tr", {}, el("th", {}, "Password"), el("td", {}, el("div", { class: "row" },
       el("span", { class: "secret" }, s.password), copyButton(s.password), el("span", { class: "muted" }, "user opencode")))));
     if (s.token) rows.splice(1, 0, el("tr", {}, el("th", {}, "Terminal token"), el("td", {}, el("div", { class: "row" },
@@ -773,6 +785,9 @@ const agentChanged = () => {
   document.getElementById("terminal-row").classList.toggle("hidden", form.agent.value !== "opencode");
   for (const field of [form.provider, form.base_url, form.context_window, form.querySelector('[name="inject"][value="model"]')])
     field.disabled = codex;
+  const remote = form.agent.value === "claude-remote";
+  document.getElementById("remote-row").classList.toggle("hidden", !remote);
+  for (const id of ["repo-row", "inject-row", "session-model-row"]) document.getElementById(id).classList.toggle("hidden", remote);
 };
 form.agent.onchange = agentChanged; agentChanged();
 form.onsubmit = async (event) => {
@@ -785,6 +800,9 @@ form.onsubmit = async (event) => {
     provider: data.get("provider"), model: data.get("model"), base_url: data.get("base_url"),
     context_window: Number(data.get("context_window") || 0),
   };
+  if (spec.agent === "claude-remote")
+    Object.assign(spec, { repo_url: "", inject: [], provider: "", model: "", base_url: "", context_window: 0,
+      repos: data.get("repos"), task_credential: data.get("task_credential") });
   const servers = mcpChoice(document.getElementById("session-mcp"));
   if (servers) spec.mcp = servers;
   const error = document.getElementById("form-error");

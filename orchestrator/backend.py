@@ -21,7 +21,19 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from harness import cluster_session, codex_auth, containers, credentials, egress, forge, git, mcp, models, session
+from harness import (
+    cluster_session,
+    codex_auth,
+    containers,
+    credentials,
+    egress,
+    forge,
+    git,
+    mcp,
+    models,
+    remote_session,
+    session,
+)
 from harness.config import HarnessConfig
 from harness.gateway_control import Gateway, GatewayError
 
@@ -58,6 +70,10 @@ class SessionSpec:
     context_window: int = 0
     # NAME=URL entries; None (not given) is the orchestrator's own `mcp` setting.
     mcp: tuple[str, ...] | None = None
+    # A claude-remote session's (harness/remote_session.py): URL[=CREDENTIAL] entries, and the credential
+    # holding its orchestrator token.
+    repos: tuple[str, ...] = ()
+    task_credential: str = ""
 
     @classmethod
     def parse(cls, raw: dict[str, Any]) -> "SessionSpec":
@@ -87,16 +103,23 @@ class SessionSpec:
             root=bool(raw.get("root")), terminal=bool(raw.get("terminal")), idle=text("idle"), lifetime=text("lifetime"),
             provider=text("provider"), base_url=text("base_url"), model=text("model"),
             context_window=int(raw.get("context_window") or 0), mcp=servers(raw.get("mcp")),
+            repos=repos(raw.get("repos")), task_credential=text("task_credential"),
         )
         try:
             session.container_name(spec.name)
+            remote_session.repos(spec.repos)
             for duration in (spec.idle, spec.lifetime):
                 if duration:
                     session.seconds(duration)
         except session.SessionError as err:
             raise SpecError(str(err)) from err
-        if spec.agent not in session.AGENTS:
-            raise SpecError(f"agent is one of {', '.join(session.AGENTS)}.")
+        if spec.agent not in session.CLUSTER_AGENTS:
+            raise SpecError(f"agent is one of {', '.join(session.CLUSTER_AGENTS)}.")
+        if spec.agent == remote_session.AGENT:
+            if spec.repo_url or spec.inject:
+                raise SpecError("A claude-remote session takes repos, each with its own credential, and no other.")
+        elif spec.repos or spec.task_credential:
+            raise SpecError("repos and task_credential are for a claude-remote session.")
         if spec.egress not in EGRESS:
             raise SpecError(f"egress is one of {', '.join(EGRESS)}.")
         if spec.repo_url and not spec.repo_url.startswith("https://"):
@@ -269,9 +292,18 @@ def servers(value: Any) -> tuple[str, ...] | None:
     return found
 
 
+def repos(value: Any) -> tuple[str, ...]:
+    """The form's repos for a claude-remote session (URL or URL=CREDENTIAL, one per line or a list)."""
+    items = value.split() if isinstance(value, str) else value or []
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise SpecError("repos must be a list of https://host/owner/repo.git, or with =CREDENTIAL after it.")
+    return tuple(dict.fromkeys(item.strip() for item in items if item.strip()))
+
+
 def _spec(raw: dict[str, Any]) -> SessionSpec:
     """A saved spec, back from its JSON."""
-    found = {**raw, "allow": tuple(raw.get("allow", ())), "inject": tuple(raw.get("inject", ()))}
+    found = {**raw, "allow": tuple(raw.get("allow", ())), "inject": tuple(raw.get("inject", ())),
+             "repos": tuple(raw.get("repos", ()))}
     if found.get("mcp") is not None:
         found["mcp"] = tuple(found["mcp"])
     return SessionSpec(**found)
@@ -301,6 +333,7 @@ class Job:
 class PodmanBackend:
     """Sessions on this machine's podman (or docker: target = docker), through the harness."""
 
+    agents = session.AGENTS
     # Where list_sessions, load_record, urls, launch, stop and remove come from.
     harness: Any = session
 
@@ -350,7 +383,7 @@ class PodmanBackend:
                          "mcp": list(cfg.mcp)},
             # Which servers' keys this process holds, for the gateway to add (never the keys).
             "mcp_keys": {name: bool(mcp.auth(name)) for name in mcp.servers(cfg)},
-            "agents": list(session.AGENTS), "providers": list(PROVIDERS), "task_providers": task_providers(),
+            "agents": list(self.agents), "providers": list(PROVIDERS), "task_providers": task_providers(),
         }
 
     def sessions(self) -> list[dict[str, Any]]:
@@ -369,7 +402,8 @@ class PodmanBackend:
                 status = "failed"
             item: dict[str, Any] = {
                 "name": name, "status": status, "error": job.error if job and status == "failed" else "",
-                "agent": record.get("agent") or "opencode", "repo": record.get("repo_url") or "",
+                "agent": record.get("agent") or "opencode", "repo": record.get("repo_url")
+                or ", ".join(url for url, _ in remote_session.repos(record.get("repos") or []).values()),
                 "egress": record.get("egress") or "", "allow": record.get("allow") or [],
                 "root": bool(record.get("root")), "idle": record.get("idle") or 0, "lifetime": record.get("lifetime") or 0,
                 "started": record.get("started") or "",
@@ -405,6 +439,8 @@ class PodmanBackend:
         return bool(session.load_record(self.base, name)) or session.state(name) != "absent"
 
     def create(self, spec: SessionSpec) -> None:
+        if spec.agent not in self.agents:
+            raise SpecError(f"agent is one of {', '.join(self.agents)} here.")
         if self.exists(spec.name):
             raise SpecError(f"There is already a session named {spec.name}; start it, or remove it first.")
         cfg = self.config(spec.overrides(self.base))
@@ -414,6 +450,8 @@ class PodmanBackend:
         self._run(spec.name, lambda: self.harness.launch(
             cfg, spec.name, agent=spec.agent, allow=spec.allow, terminal=spec.terminal,
             idle=spec.idle or "0", lifetime=spec.lifetime or "0",
+            **({"repos": spec.repos, "task_credential": spec.task_credential}
+               if spec.agent == remote_session.AGENT else {}),
         ))
 
     def start(self, name: str) -> None:
@@ -472,6 +510,7 @@ class ClusterBackend(PodmanBackend):
 
     name = "agent-sandbox"
     harness = cluster_session
+    agents = session.CLUSTER_AGENTS
     POLL = 2.0
 
     def __init__(self, base: HarnessConfig | None = None) -> None:

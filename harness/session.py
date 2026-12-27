@@ -90,10 +90,13 @@ ZELLIJ_CONFIG = 'web_server true\nweb_sharing "on"\nshow_startup_tips false\nsho
 # What the harness wrote before, without it: replaced, where nobody has edited it.
 OLD_ZELLIJ_CONFIG = "web_server true\nshow_startup_tips false\nshow_release_notes false\n"
 AGENTS = ("opencode", "claude-code", "codex")
-TERMINAL_AGENTS = {"claude-code": "Claude Code", "codex": "Codex"}
+# On a cluster alone (remote_session.py): Claude Code, used from the Claude app.
+CLUSTER_AGENTS = (*AGENTS, "claude-remote")
+TERMINAL_AGENTS = {"claude-code": "Claude Code", "codex": "Codex", "claude-remote": "Claude Code, for the Claude app"}
 CODEX_SESSION_HOSTS = ("auth.openai.com", "chatgpt.com")
 CODEX_SIGN_IN = "Sign in with device code in the Codex terminal, or run codex login --device-auth."
-TERMINAL_COMMANDS = {"claude-code": "claude", "codex": "codex --profile burst-session"}
+TERMINAL_COMMANDS = {"claude-code": "claude", "codex": "codex --profile burst-session",
+                     "claude-remote": "bash ~/.burst/remote"}
 # opencode fetches its catalog of models (names, limits, prices) from here when it starts.
 OPENCODE_HOSTS = ("models.opencode.ai",)
 # The zellij session the terminal opens on, started in the workspace before the
@@ -399,7 +402,7 @@ def prepare_codex_session(target: SubprocessTarget, cfg: HarnessConfig, *, home:
 
 
 def terminal_session(agent: str) -> str:
-    return {"claude-code": CLAUDE_ZELLIJ_SESSION, "codex": "codex"}.get(agent, SHELL_ZELLIJ_SESSION)
+    return {"claude-code": CLAUDE_ZELLIJ_SESSION, "codex": "codex", "claude-remote": "remote"}.get(agent, SHELL_ZELLIJ_SESSION)
 
 
 def start_terminal(box: str, workdir: str, *, env: dict[str, str] | None = None, agent: str = "opencode") -> str:
@@ -480,7 +483,8 @@ def launch(
         return record, [], True
     agent = agent or record.get("agent") or "opencode"
     if agent not in AGENTS:
-        raise SessionError(f"A session's agent is one of {', '.join(AGENTS)} (got {agent!r}).")
+        raise SessionError("A claude-remote session runs on a cluster (target agent-sandbox)." if agent in CLUSTER_AGENTS
+                           else f"A session's agent is one of {', '.join(AGENTS)} (got {agent!r}).")
     terminal_ui = agent in TERMINAL_AGENTS
     allowed = list(dict.fromkeys(allow if allow is not None else record.get("allow") or []))
     # Whatever is left of an earlier run goes; the volumes are what carry over.

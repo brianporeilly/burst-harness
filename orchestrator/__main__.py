@@ -91,6 +91,7 @@ from .launch import Jobs, LaunchError
 from .mcp_servers import McpServerStore
 from .runners import RunnerStore, RunnersError
 from .profiles import ProfileStore
+from .keeper import Keeper
 from .hooks import PORT_ENV as HOOKS_PORT_ENV, Hooks
 from .recycle import ENV as RECYCLE_ENV, INTERVAL as RECYCLE_INTERVAL, Recycler
 from .task_settings import TaskSettings
@@ -187,6 +188,8 @@ def main() -> None:
         # After an image bump, the warm pools' idle sandboxes are replaced from their templates (recycle.py).
         print(f"Warm pools kept on their templates: every {recycle_every}s ({RECYCLE_ENV})")
         Recycler(base, recycle_every).start()
+    if isinstance(backend, ClusterBackend):
+        Keeper(backend).start()
     where = f"sessions in {base.namespace} on the cluster" if backend.name == "agent-sandbox" else f"sessions on {backend.name}"
     if args.user_header:
         names = ", ".join(args.host) or "this machine"

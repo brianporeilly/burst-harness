@@ -80,7 +80,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import git
+from . import git, remote_session
 from . import session as local
 from .agent_sandbox import (
     API_VERSION,
@@ -96,7 +96,7 @@ from .containers import ContainerError
 from .exec_target import KubectlTarget
 from .gateway_control import Gateway, GatewayError, registration, save_events
 from .session import (
-    AGENTS,
+    CLUSTER_AGENTS,
     CODEX_SESSION_HOSTS,
     CODEX_SIGN_IN,
     OPENCODE_HOSTS,
@@ -415,10 +415,13 @@ def launch(
     cfg: HarnessConfig, name: str, *, config_file: str = "", terminal: bool | None = None,
     idle: str | None = None, lifetime: str | None = None, agent: str | None = None,
     allow: tuple[str, ...] | None = None, port: int = 0, bind: str = "", terminal_port: int = 0,
+    repos: tuple[str, ...] | None = None, task_credential: str | None = None,
 ) -> tuple[dict[str, Any], list[str], str]:
     """Claim or resume the session, register it, and start its UI. Returns (its record,
     notes for the user, and how it is: "up" if claimed, "resumed" if it was
-    suspended, "running" if it was already, its UI started again)."""
+    suspended, "running" if it was already, its UI started again). `repos` and
+    `task_credential` are a claude-remote session's (remote_session.py), and None
+    keeps what it had, as for the rest."""
     claim = claim_name(name)
     refused = [flag for flag, given in (("--port", port), ("--bind", bind),
                                         ("--terminal-port", terminal_port)) if given]
@@ -435,15 +438,28 @@ def launch(
     assert gateway is not None
     record = load_record(cfg, name)
     agent = agent or record.get("agent") or "opencode"
-    if agent not in AGENTS:
-        raise SessionError(f"A session's agent is one of {', '.join(AGENTS)} (got {agent!r}).")
+    if agent not in CLUSTER_AGENTS:
+        raise SessionError(f"A session's agent is one of {', '.join(CLUSTER_AGENTS)} (got {agent!r}).")
+    remote = agent == remote_session.AGENT
+    if (repos or task_credential) and not remote:
+        raise SessionError(f"repos and a task credential are for a {remote_session.AGENT} session.")
+    if remote and cfg.repo_url:
+        raise SessionError(f"A {remote_session.AGENT} session takes repos, not one repo to clone.")
+    repos = tuple(repos if repos is not None else record.get("repos") or ())
+    task_credential = (task_credential if task_credential is not None else record.get("task_credential")) or ""
     terminal_ui = agent in TERMINAL_AGENTS
     allowed = list(dict.fromkeys(allow if allow is not None else record.get("allow") or []))
     if terminal is None:
         terminal = bool(record.get("terminal"))
     terminal = terminal or terminal_ui
 
-    if terminal_ui:
+    inject: tuple[dict[str, object], ...] = ()
+    if remote:
+        config = None
+        endpoint, inject = remote_session.access(cfg, repos, task_credential)
+        # Its login is its own: the driver's model credentials would take its place. Its repos' are in `inject`.
+        cfg = replace(cfg, egress_inject=())
+    elif terminal_ui:
         config, endpoint = None, CODEX_SESSION_HOSTS if agent == "codex" else ()
     elif config_file:
         try:
@@ -466,7 +482,7 @@ def launch(
     try:
         idle_after = seconds(idle) if idle is not None else int(record.get("idle") or 0)
         body, summary = registration(cfg, address="", ttl=0, allow=(*endpoint, *allowed), inbound=names,
-                                     idle=idle_after)
+                                     idle=idle_after, inject=inject)
     except ContainerError as err:
         raise SessionError(str(err)) from err
     if cfg.session_sign_in:
@@ -510,6 +526,8 @@ def launch(
         raise SessionError(str(err)) from err
 
     needed = (*REQUIRED_COMMANDS, "curl", TERMINAL_COMMANDS[agent].split()[0] if terminal_ui else "opencode", *(("zellij", "socat") if terminal else ()))
+    if remote:
+        needed += ("claude",)
     if absent := target.missing_commands(needed):
         raise SessionError(f"{sandbox}'s image is missing: {', '.join(absent)}. See images/sandbox/Containerfile.")
     notes = [f"Egress: {summary}."]
@@ -520,6 +538,11 @@ def launch(
             auth = () if "git" in cfg.egress_inject else git.auth_args(cfg.repo_url, cfg)
             notes.append(git.clone(target, cfg.repo_url, auth=auth))
 
+    for where, (url, _) in remote_session.repos(repos).items():
+        checkout = replace(target, repo=f"{WORKSPACE}/{where}")
+        notes.append(f"Using the checkout already in {checkout.repo}." if git.is_repo(checkout)
+                     else git.clone(checkout, url, auth=()))  # the gateway adds the credential
+
     password = record.get("password") or secrets.token_urlsafe(18)
     link = ""
     # Whatever ran in this pod before (a session started again while running) goes first.
@@ -527,6 +550,15 @@ def launch(
     if agent == "codex":
         prepare_codex_session(target, cfg, home=HOME)
         notes.append(CODEX_SIGN_IN)
+    elif remote:
+        _exec(target, ("burst-sandbox-init",), env=remote_session.claude_json(cfg))
+        identity = " && ".join(f"git config --global {key} {shlex.quote(value)}" for key, value in
+                               (("user.name", cfg.git_user_name), ("user.email", cfg.git_user_email)) if value)
+        write, texts = remote_session.files(cfg, name, repos, task_credential)
+        written = _exec(target, ("sh", "-c", write + (f" && {identity}" if identity else "")), env=texts)
+        if written.returncode != 0:
+            raise SessionError(f"Could not write the session's files in {sandbox}: {written.stderr.strip()}")
+        notes.append("The first time, open the UI and log in to claude.ai. After that it is in the Claude app.")
     elif agent == "claude-code":
         # Claude Code's config is composed in $HOME, which here is on the workspace.
         _exec(target, ("burst-sandbox-init",), env=claude_json(cfg))
@@ -577,6 +609,7 @@ def launch(
         "started": started.strftime("%Y-%m-%dT%H:%M:%SZ"), "lifetime": limit,
         "idle": idle_after, "root": bool(cfg.container_root),
         "agent": agent, "allow": allowed, "link": link, "sign_in": cfg.session_sign_in,
+        **({"repos": list(repos), "task_credential": task_credential} if remote else {}),
     }
     if terminal:
         record["terminal"] = {"token": token, "path": terminal_session(agent)}
@@ -602,6 +635,8 @@ def describe(record: dict[str, Any]) -> str:
     else:
         lines = [f"  UI:        {where['ui']}"]
         lines += [] if signed else [f"  user:      {UI_USER}", f"  password:  {record['password']}"]
+    if record.get("agent") == remote_session.AGENT:
+        lines += remote_session.describe(record)
     if signed:
         lines.append("  sign-in:   the cluster's; no password or token needed")
     if record.get("allow"):
@@ -640,6 +675,32 @@ def stop(cfg: HarnessConfig, name: str) -> str:
     _set_mode(cfg, sandbox, "Suspended")
     _wait_gone(cfg, sandbox)
     return f"Stopped session {name}; its workspace is kept.{saved}"
+
+
+def lost(cfg: HarnessConfig, name: str) -> str:
+    """Why a session that should be running needs starting again, or "": its pod was replaced (its node restarted,
+    say), so the gateway knows it by an old address and nothing runs in the new one. A pod on its way up or down
+    is left alone, as is a suspended session."""
+    claim = _get(cfg, "sandboxclaim", claim_name(name))
+    pod = ((claim or {}).get("status") or {}).get("sandbox", {}).get("name")
+    sandbox = _get(cfg, "sandbox", pod) if pod else None
+    if sandbox is None or (sandbox.get("spec") or {}).get("operatingMode") == "Suspended":
+        return ""
+    found = _get(cfg, "pod", pod) or {}
+    status = found.get("status") or {}
+    ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
+    if not ready or not status.get("podIP") or (found.get("metadata") or {}).get("deletionTimestamp"):
+        return ""
+    gateway = Gateway.from_config(cfg)
+    known = next((s for s in gateway.sandboxes() if s.get("name") == claim_name(name)), None) if gateway else None
+    if known is None:
+        return "the gateway doesn't know it"
+    if known.get("address") != status["podIP"]:
+        return "its pod was replaced"
+    target = KubectlTarget(repo=WORKSPACE, pod=pod, namespace=cfg.namespace, container=cfg.container or None,
+                           context=cfg.kube_context or None, kubectl=cfg.kubectl)
+    # pgrep's own statuses: 1 is "none", and anything else (kubectl could not ask) says nothing.
+    return "its terminal is gone" if _exec(target, ("pgrep", "-f", "zellij web")).returncode == 1 else ""
 
 
 def reap(cfg: HarnessConfig, now: float | None = None) -> str:
