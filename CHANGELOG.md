@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.92.2 (2026-12-27)
+
+### Bug Fixes
+
+- **agent**: A rebased branch is pushed without force, and session start takes --agent
+  ([#127](https://github.com/brianporeilly/burst-harness/pull/127),
+  [`0710f7d`](https://github.com/brianporeilly/burst-harness/commit/0710f7d118d391c3f762f5887d6a423ed96aa4ee))
+
+
 ## v0.92.1 (2026-12-25)
 
 ### Bug Fixes
