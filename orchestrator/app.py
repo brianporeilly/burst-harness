@@ -50,7 +50,7 @@ from .task_settings import TaskSettings, TaskSettingsError
 from .settings import CredentialStore, SettingsError
 from .slack import SlackBot
 from .tasks import TaskRunner, TasksError
-from .tokens import TokenError, TokenStore, user_of
+from .tokens import TokenError, TokenStore, limited_task, limits_from, reaches, user_of
 from .version import about
 
 STATIC = Path(__file__).parent / "static"
@@ -97,12 +97,21 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
             if path != "/api/tasks" and not path.startswith("/api/tasks/") and path != "/version":
                 return JSONResponse({"error": "A token reaches /api/tasks (and /version) only."}, status_code=403)
             request.state.user, request.state.token = user_of(record), True
+            request.state.limited = record if record.get("limits") else None
+            if request.state.limited:
+                may, slug = reaches(request.method, request.scope["path"])
+                if not may:
+                    return JSONResponse({"error": "This token is limited: it can create tasks, and read, continue "
+                                         "and cancel its own."}, status_code=403)
+                if slug and (tasks is None or not await run_in_threadpool(tasks.made_with, slug, record["id"])):
+                    # The same for another's task as for none, so it can't find out which there are.
+                    return JSONResponse({"error": f"No task named {slug!r} made with this token."}, status_code=404)
             return await call_next(request)
         if local_browser and (request.client is None or request.client.host not in LOOPBACK):
             return JSONResponse({"error": "From another machine, use an API token (Authorization: Bearer ...)."},
                                 status_code=401)
         request.state.user = request.headers.get(user_header, "").strip() if user_header else ""
-        request.state.token = False
+        request.state.token, request.state.limited = False, None
         host = request.headers.get("host", "").rsplit(":", 1)[0] if not request.headers.get("host", "").startswith("[") \
             else request.headers.get("host", "").split("]")[0] + "]"
         if host.lower() not in allowed:
@@ -255,14 +264,18 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
         return raw
 
     @app.get("/api/tasks")
-    def list_tasks() -> dict[str, Any]:
+    def list_tasks(request: Request) -> dict[str, Any]:
         if tasks is None:
             return {"on": False, "tasks": []}
-        return {"on": True, "limit": tasks.limit, "tasks": tasks.tasks()}
+        limited = request.state.limited
+        return {"on": True, "limit": tasks.limit, "tasks": tasks.tasks(made_with=limited["id"] if limited else "")}
 
     @app.post("/api/tasks", status_code=202)
     async def create_task(request: Request) -> dict[str, Any]:
-        return await run_in_threadpool(task_runner().create, await body(request), user=request.state.user)
+        raw, limited = await body(request), request.state.limited
+        if limited:
+            raw = limited_task(limited["limits"], raw)
+        return await run_in_threadpool(task_runner().create, raw, user=request.state.user, token=limited)
 
     @app.post(HANDOFF_PATH)
     def handoff(request: Request) -> dict[str, Any]:
@@ -371,7 +384,10 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
 
     @app.post("/api/tokens", status_code=201)
     async def create_token(request: Request) -> dict[str, Any]:
-        record, token = token_store().create(str((await body(request)).get("name") or ""), user=request.state.user)
+        """{"name": ...}, and for a limited token "limited": true, "repos", "max_tasks" and "git_credential"."""
+        raw = await body(request)
+        record, token = token_store().create(str(raw.get("name") or ""), user=request.state.user,
+                                             limits=limits_from(raw))
         return {**record, "token": token}
 
     @app.delete("/api/tokens/{ident}")

@@ -997,7 +997,8 @@ and a PR can't be opened there.
 
 **A token for one task's repo.** An orchestrator's task on a repo is given its
 own forge's token and no other forge's: a task on Forgejo doesn't get the
-GitHub token. A question still gets them all. A task can also name the
+GitHub token. A question still gets them all, unless a limited API token
+asked it. A task can also name the
 credentials that hold its tokens, in place of its forge's own:
 
 - `git_credential` is used as the forge's token (`FORGEJO_TOKEN`, or
@@ -1735,6 +1736,24 @@ curl -H "Authorization: Bearer orch_..." -H 'Content-Type: application/json' \
 - A token reaches `/api/tasks` and below, and `/version`, and nothing else: not
   sessions, jobs, the page, or tokens, which only someone signed in (or on this
   machine) can make or revoke. A task it starts shows `created_by` as "you via NAME".
+- **A limited token** is for an agent, or anything else that starts work by
+  itself. Tick **Limited** in the form, or send `{"name": ..., "limited": true,
+  "repos": ["you/proj"], "max_tasks": 1, "git_credential": "PROJ_A_TOKEN"}`.
+  - It can create tasks on those repos (none: questions only), and read,
+    continue and cancel the tasks it created. It can't see any other task, or
+    remove, clone, review or replay one, or let a host through.
+  - `max_tasks` (default 1) of its tasks run at once, within `--task-limit`. The
+    rest wait in the queue.
+  - On a task it creates, it can't set the network (`egress`, `allow`), the
+    credentials, `base_url`, `mcp` or `runner`. The orchestrator's own apply.
+  - Its questions get no forge's token.
+  - `git_credential` (optional) is used for all its tasks (see "A token for one
+    task's repo"). Without it a task has its forge's token, and can read
+    whatever that token can, so name one that reaches only these repos.
+  - Its tasks belong to it by its id: a new token of the same name doesn't see
+    them.
+  - Versions before this one don't know the limits. Revoke limited tokens before
+    going back to one.
 - `GET /version` says what is running: `{"version": "0.9.1", "revision": "<commit>"}`.
   The version is the release's, and the commit is the one its image was built
   from, or a checkout's (with `"dirty": true` if it has changes not committed).

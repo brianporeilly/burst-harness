@@ -7,6 +7,14 @@ gives nothing away. Sent as `Authorization: Bearer orch_...`, a token reaches
 /api/tasks and nothing else: not sessions, jobs, or the tokens themselves,
 which are made and revoked only by someone signed in, or on this machine.
 
+A limited token (`limits` in its record) is for something that starts work by
+itself, such as an agent. It may do what ROUTES lists and nothing else: create
+tasks on the repos it names, and questions, with the settings in FIELDS; and
+read, continue and cancel the tasks it created. No other task exists for it.
+At most `max_tasks` of its tasks run at once (tasks.py's queue holds the rest).
+What it may do is listed, rather than what it may not, so a route or a setting
+added later is closed to it until someone adds it here.
+
 A token needs neither the Host check nor the X-Orchestrator header. Those stop
 a web page from using the browser's way in; a browser never sends a token of
 its own accord, so a page cannot borrow one.
@@ -26,11 +34,31 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .tasks import TasksError, repo_url
+
 PREFIX = "orch_"
 TOKEN = re.compile(r"orch_([0-9a-f]{8})_[A-Za-z0-9_-]{20,64}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}")
 # last_used is written at most this often per token, so a busy client does not rewrite the file each request.
 TOUCH_EVERY = 60
+MAX_REPOS, MAX_TASKS = 50, 20
+CREDENTIAL = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# What a limited token may ask for: a method, and a path whose group, if it has one, is a task it created.
+ROUTES = (
+    ("GET", re.compile(r"/version")),
+    ("GET", re.compile(r"/api/tasks")),
+    ("POST", re.compile(r"/api/tasks")),
+    ("GET", re.compile(r"/api/tasks/([a-z0-9-]+)")),
+    ("GET", re.compile(r"/api/tasks/([a-z0-9-]+)/refusals")),
+    ("POST", re.compile(r"/api/tasks/([a-z0-9-]+)/continue")),
+    ("POST", re.compile(r"/api/tasks/([a-z0-9-]+)/cancel")),
+)
+# What it may set on a task it creates. Not here: what widens the task's network (egress, allow) or picks its
+# credentials, servers or host (git_credential, reviewer_credential, base_url, mcp, runner).
+FIELDS = frozenset((
+    "repo", "prompt", "slug", "base_branch", "engine", "provider", "model", "profile", "effort", "thinking",
+    "max_tokens", "context_window", "delegate_to", "pool", "draft", "auto_continue", "auto_review",
+    "keep_conversation", "setup", "notify"))
 
 
 class TokenError(ValueError):
@@ -62,8 +90,9 @@ class TokenStore:
         with self.lock:
             return [_public(r) for r in self._load()]
 
-    def create(self, name: str, *, user: str = "") -> tuple[dict[str, Any], str]:
-        """A new token: its record, and the token itself, which is not kept and cannot be shown again."""
+    def create(self, name: str, *, user: str = "", limits: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
+        """A new token: its record, and the token itself, which is not kept and cannot be shown again.
+        `limits`, from limits_from, makes it a limited one."""
         name = name.strip()
         if not NAME.fullmatch(name):
             raise TokenError("Name the token (what uses it): letters, digits, spaces, . _ -, up to 48.")
@@ -76,7 +105,7 @@ class TokenStore:
                 ident = secrets.token_hex(4)
             token = f"{PREFIX}{ident}_{secrets.token_urlsafe(32)}"
             record = {"id": ident, "name": name, "created": _now(), "created_by": user, "last_used": None,
-                      "hash": _digest(token)}
+                      "hash": _digest(token), **({"limits": limits} if limits else {})}
             self._save([*records, record])
         return _public(record), token
 
@@ -104,6 +133,62 @@ class TokenStore:
                 found.update(last_used=_now(), touched=time.time())
                 self._save(records)
         return _public(found)
+
+
+def limits_from(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """The limits a new token is asked for: None unless `limited`. Limits given without it are refused, so a
+    token meant to be limited is never made with full access."""
+    given = [key for key in ("repos", "max_tasks", "git_credential") if raw.get(key) not in (None, "", [])]
+    if raw.get("limited") is not None and not isinstance(raw["limited"], bool):
+        raise TokenError("limited is true or false.")
+    if not raw.get("limited"):
+        if given:
+            raise TokenError(f"{', '.join(given)}: for a limited token. Say \"limited\": true as well.")
+        return None
+    repos = raw.get("repos") or []
+    if not isinstance(repos, list) or len(repos) > MAX_REPOS:
+        raise TokenError(f"repos is a list of up to {MAX_REPOS} repos: owner/repo, or an https URL.")
+    try:
+        repos = list(dict.fromkeys(repo_url(str(repo)) for repo in repos))
+    except TasksError as err:
+        raise TokenError(str(err)) from err
+    most = raw.get("max_tasks", 1)
+    if isinstance(most, bool) or not isinstance(most, int) or not 1 <= most <= MAX_TASKS:
+        raise TokenError(f"max_tasks is how many of its tasks run at once: 1 to {MAX_TASKS}.")
+    credential = str(raw.get("git_credential") or "").strip()
+    if credential and not CREDENTIAL.fullmatch(credential):
+        raise TokenError(f"git_credential: {credential!r} is not a credential's name (such as PROJ_A_TOKEN).")
+    return {"repos": repos, "max_tasks": most, "git_credential": credential}
+
+
+def reaches(method: str, path: str) -> tuple[bool, str]:
+    """Whether a limited token may ask for this at all, and the task it is about ("" for none)."""
+    for allowed, pattern in ROUTES:
+        if method == allowed and (match := pattern.fullmatch(path)):
+            return True, match.group(1) if pattern.groups else ""
+    return False, ""
+
+
+def limited_task(limits: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
+    """The task a limited token asks for, checked against its limits, with the token's git credential."""
+    extra = sorted(set(raw) - FIELDS)
+    if extra:
+        raise TokenError(f"A limited token can't set {', '.join(extra)}.")
+    if not str(raw.get("repo") or "").strip():
+        return raw
+    try:
+        repo = repo_url(str(raw["repo"]))
+    except TasksError as err:
+        raise TokenError(str(err)) from err
+    if _same(repo) not in {_same(allowed) for allowed in limits["repos"]}:
+        raise TokenError(f"This token can't create tasks on {raw['repo']}. Its repos: "
+                         f"{', '.join(limits['repos']) or 'none (questions only)'}.")
+    return {**raw, **({"git_credential": limits["git_credential"]} if limits.get("git_credential") else {})}
+
+
+def _same(url: str) -> str:
+    """A repo's URL as two spellings of it are compared: forges ignore case, and .git is optional."""
+    return url.lower().removesuffix(".git")
 
 
 def user_of(record: dict[str, Any]) -> str:

@@ -411,6 +411,17 @@
     <h3>New token</h3>
     <form id="token-form" autocomplete="off">
       <label>Name (what will use it) <input type="text" name="name" required maxlength="48" placeholder="laptop script"></label>
+      <label class="inline"><input type="checkbox" name="limited"> Limited: it can create tasks on the repos below and
+        ask questions, and read, continue and cancel only the tasks it created. For an agent.</label>
+      <div id="token-limits" class="hidden">
+        <label>Repos, one per line (none: questions only) <textarea name="repos" rows="3" placeholder="owner/repo, or https://forge/owner/repo.git"></textarea></label>
+        <div class="grid2">
+          <label>Tasks at once <input type="number" name="max_tasks" min="1" max="20" value="1"></label>
+          <label>Its tasks' repo token (a credential's name) <input type="text" name="git_credential" pattern="[A-Z][A-Z0-9_]{0,63}" placeholder="the forge's"></label>
+        </div>
+        <p class="muted">A task can read whatever its repo token can. To keep it to these repos, name a credential whose
+          token reaches only them.</p>
+      </div>
       <div class="row"><button class="primary" type="submit">Make token</button><span class="error" id="token-form-error"></span></div>
     </form>
     <div id="token-made"></div>
@@ -2228,9 +2239,11 @@ async function refreshTokens() {
   box.dataset.key = key;
   if (!found.length) { box.replaceChildren(el("p", { class: "muted" }, "No tokens yet.")); return; }
   box.replaceChildren(el("table", {},
-    el("tr", {}, el("th", {}, "Name"), el("th", {}, "Made"), el("th", {}, "Last used"), el("th", {}, "")),
+    el("tr", {}, el("th", {}, "Name"), el("th", {}, "Reaches"), el("th", {}, "Made"), el("th", {}, "Last used"), el("th", {}, "")),
     ...found.map((t) => el("tr", {},
       el("td", {}, t.name, el("span", { class: "muted" }, ` orch_${t.id}_…`)),
+      el("td", {}, t.limits ? `its own tasks, ${t.limits.max_tasks} at once, on: ${t.limits.repos.join(", ") || "no repo (questions only)"}`
+        + (t.limits.git_credential ? `, with ${t.limits.git_credential}` : "") : "every task"),
       el("td", {}, when(t.created) + (t.created_by ? ` by ${t.created_by}` : "")),
       el("td", {}, t.last_used ? when(t.last_used) : "never"),
       el("td", {}, el("button", { class: "danger", onclick: async () => {
@@ -2240,13 +2253,19 @@ async function refreshTokens() {
       } }, "Revoke"))))));
 }
 
+document.getElementById("token-form").limited.onchange = (event) =>
+  document.getElementById("token-limits").classList.toggle("hidden", !event.target.checked);
+
 document.getElementById("token-form").onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target, error = document.getElementById("token-form-error");
   error.textContent = "";
   try {
-    const made = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.name.value }) });
+    const limits = form.limited.checked ? { limited: true, repos: form.repos.value.split(/[\s,]+/).filter(Boolean),
+      max_tasks: Number(form.max_tasks.value), git_credential: form.git_credential.value.trim() } : {};
+    const made = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.name.value, ...limits }) });
     form.reset();
+    document.getElementById("token-limits").classList.add("hidden");
     const shown = el("pre", { class: "text" }, made.token);
     document.getElementById("token-made").replaceChildren(
       el("p", {}, `${made.name}: copy it now, it is not shown again.`), shown,
