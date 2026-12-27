@@ -205,6 +205,7 @@
       </div>
       <label class="inline"><input type="checkbox" name="draft"> Open the PR as a draft</label>
       <label class="inline"><input type="checkbox" name="auto_continue"> Once its PR is merged, start the next round by itself</label>
+      <label class="inline"><input type="checkbox" name="fix_conflicts"> If its PR comes to conflict with the base branch, fix that by itself (up to 3 times a round)</label>
       <label class="inline"><input type="checkbox" name="auto_review"> Review each PR with
         <select name="auto_review_by"></select>
         and fix what the reviewer asks, up to <input type="number" name="auto_review_cycles" min="1" max="10" value="3" style="width:4em"> times</label>
@@ -1027,7 +1028,7 @@ const taskChip = (state) => el("span", { class: "chip " + ({ pr: "ok", answered:
   { pr: "PR", merged: "PR merged", pushed_no_pr: "pushed, no PR", push_failed: "push refused", waiting: "needs input", max_tokens: "output limit" }[state] || state);
 // What the task needs from a person now (the API's `attention`), if anything.
 const ATTENTION = { question: "Needs your answer", checkpoint: "Needs your answer, not just a merge",
-  review_stopped: "Review loop stopped", failed: "Failed", abandoned: "Abandoned", push_failed: "Push refused",
+  review_stopped: "Review loop stopped", conflict: "Can't be merged", failed: "Failed", abandoned: "Abandoned", push_failed: "Push refused",
   plan_limit: "At the plan limit", paused: "Paused", roadmap_changed: "Roadmap changed", approved: "Approved",
   pr: "PR to review", merged: "Merged", pushed_no_pr: "No PR" };
 function attentionLine(t, tag = "p") {
@@ -1273,7 +1274,7 @@ async function renderTask() {
   catch (err) { box.replaceChildren(el("p", { class: "muted" }, "Gone.")); delete box.dataset.key; return; }
   if (selectedTask !== t.slug) return;
   const output = box.querySelector("pre[data-output]");
-  const key = JSON.stringify([t.slug, t.state, t.pr, t.pr_state, t.bursts.length, t.cancelling, t.sandbox, t.auto_continue, t.notify, t.told, t.project, t.auto_review, t.review_status, t.attention]);
+  const key = JSON.stringify([t.slug, t.state, t.pr, t.pr_state, t.bursts.length, t.cancelling, t.sandbox, t.auto_continue, t.fix_conflicts, t.notify, t.told, t.project, t.auto_review, t.review_status, t.attention]);
   if (box.dataset.key === key) {
     // Only the output moves while a burst runs; keep it scrolled to the end if it was.
     if (output && output.textContent !== (t.output || "")) {
@@ -1310,7 +1311,7 @@ async function renderTask() {
     el("td", {}, b.state ? taskChip(b.state) : taskChip("running")),
     b.review ? el("td", { class: "muted" }, reviewCell(b)) :
     el("td", { class: "muted" }, (rounds.length > 1 && b.branch ? `round ${rounds.findIndex((r) => r.branch === b.branch) + 1}: ` : "")
-      + (b.message || (b.by_merge ? "next round, started when the PR was merged" : i ? (asking ? "asked again" : "carry on") : "the prompt"))
+      + (b.message || (b.by_merge ? "next round, started when the PR was merged" : b.by_conflict ? "the PR's conflict with the base branch" : i ? (asking ? "asked again" : "carry on") : "the prompt"))
       + (b.model ? ` · now on ${b.model}` : "")),
     el("td", { class: "muted" }, ((line) => b.metrics
       ? el("details", {}, el("summary", {}, line || "Metrics"), metricsList(b.metrics)) : line)(spentLine([b]) + (b.fallback
@@ -1335,6 +1336,10 @@ async function renderTask() {
       taskAct(event.target.checked ? "Auto-continue on" : "Auto-continue off", () => api(`/api/tasks/${t.slug}/auto-continue`,
         { method: "POST", body: JSON.stringify({ on: event.target.checked }) })) }),
       " Once its PR is merged, start the next round by itself (it stops at a round that ends without a PR)") : null,
+    t.repo ? el("label", { class: "inline" }, el("input", { type: "checkbox", checked: !!t.fix_conflicts, onchange: (event) =>
+      taskAct(event.target.checked ? "Fixing conflicts on" : "Fixing conflicts off", () => api(`/api/tasks/${t.slug}/fix-conflicts`,
+        { method: "POST", body: JSON.stringify({ on: event.target.checked }) })) }),
+      " If its PR comes to conflict with the base branch, fix that by itself (up to 3 times a round)") : null,
     t.repo ? reviewLoopToggle(t) : null,
     reviewLoopLine(t),
     attentionLine(t),
@@ -1437,7 +1442,7 @@ function fillTaskForm(spec) {
   if (spec.allow && spec.allow.length) set("allow", spec.allow.join(", "));
   if (spec.runner) set("runner", spec.runner);
   if (spec.pool) set("pool", spec.pool);
-  for (const name of ["draft", "auto_continue", "keep_conversation", "setup", "notify"])
+  for (const name of ["draft", "auto_continue", "fix_conflicts", "keep_conversation", "setup", "notify"])
     if (taskForm[name]) taskForm[name].checked = !!spec[name];
   taskForm.auto_review.checked = !!spec.auto_review;
   reviewerChoice(taskForm.auto_review_by, spec.auto_review || LOOP_REVIEWER);
@@ -1656,6 +1661,7 @@ taskForm.onsubmit = async (event) => {
   const data = Object.fromEntries(new FormData(taskForm));
   data.draft = taskForm.draft.checked;
   data.auto_continue = taskForm.auto_continue.checked;
+  data.fix_conflicts = taskForm.fix_conflicts.checked;
   data.auto_review = taskForm.auto_review.checked ? reviewLoop(taskForm.auto_review_by.value,
     taskForm.auto_review_cycles.value) : null;
   delete data.auto_review_by;

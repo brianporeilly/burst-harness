@@ -156,6 +156,21 @@ def test_a_prs_state_is_read_through_the_api(fake):
         forge.forgejo_pr_state(fake.forge, f"{fake.page}/me/proj/pull/9")
 
 
+def test_whether_a_pr_conflicts_is_what_its_forge_says_of_merging_it(fake, monkeypatch):
+    for number, said, conflicts in ((1, {"title": "Fix", "mergeable": True}, False),
+                                    (2, {"title": "Fix", "mergeable": False}, True),
+                                    (3, {"title": "WIP: Fix", "mergeable": False}, None),  # a draft never is
+                                    (4, {"title": "Fix"}, None)):
+        fake.routes[("GET", f"/api/v1/repos/me/proj/pulls/{number}")] = (200, said)
+        assert forge.forgejo_pr_conflicts(fake.forge, f"{fake.page}/me/proj/pulls/{number}") is conflicts
+    pr = "https://github.com/me/proj/pull/7"
+    for said, conflicts in (("CONFLICTING\n", True), ("MERGEABLE\n", False), ("UNKNOWN\n", None)):
+        monkeypatch.setattr(git, "_gh", lambda args, what, said=said: said)
+        assert git.pr_conflicts(pr) is conflicts
+    with pytest.raises(git.GitError, match="not a PR"):
+        git.pr_conflicts(pr + " --repo x")
+
+
 def test_git_sends_a_forges_prs_to_its_api_and_github_s_to_gh(monkeypatch):
     opened, read = [], []
     monkeypatch.setattr(forge, "forgejo_open_pr", lambda host, url, **kw: opened.append((host.name, url, kw))
@@ -179,6 +194,8 @@ def test_a_task_finished_on_a_forge_opens_its_pr_there(monkeypatch):
     monkeypatch.setattr(terminal.git, "open_pr", lambda **kw: calls.append(kw) or "https://forgejo.example.com/p/1")
     monkeypatch.setattr(terminal, "_wrap_up", lambda ctx, title: ["Pushed."])
     monkeypatch.setattr(terminal, "record", lambda ctx, **kw: None)
+    monkeypatch.setattr(terminal.base_branch, "unfinished", lambda ctx: None)
+    monkeypatch.setattr(terminal.base_branch, "before_pr", lambda ctx, message: None)
 
     class Ctx:
         cfg = HarnessConfig(forges=(FORGEJO,))

@@ -57,7 +57,7 @@ ROUTES = (
 # credentials, servers or host (git_credential, reviewer_credential, base_url, mcp, runner).
 FIELDS = frozenset((
     "repo", "prompt", "slug", "base_branch", "engine", "provider", "model", "profile", "effort", "thinking",
-    "max_tokens", "context_window", "delegate_to", "pool", "draft", "auto_continue", "auto_review",
+    "max_tokens", "context_window", "delegate_to", "pool", "draft", "auto_continue", "auto_review", "fix_conflicts",
     "keep_conversation", "setup", "notify"))
 
 

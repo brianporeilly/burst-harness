@@ -17,6 +17,7 @@ from typing import Any
 from . import (
     agent_sandbox,
     agents,
+    base_branch,
     budget,
     cache_prune,
     ask,
@@ -420,6 +421,8 @@ def _close(ctx: HarnessContext) -> None:
     try:
         dirty = git.is_dirty(target)
         ahead = 0 if dirty or ctx.terminal else git.unpushed(target, cfg.remote)
+        if ahead == 1 and ctx.base_merge and git.run(target, "rev-parse", "HEAD") == ctx.base_merge:
+            ahead = 0  # only the harness's merge of the base, which the next burst does again
     except git.GitError:
         dirty, ahead = False, 0  # the target is gone or broken; nothing left to save
     if (dirty or ahead) and not ctx.terminal:
@@ -596,6 +599,8 @@ def _drive(ctx: HarnessContext, prompt: str, *, resume: bool) -> str | None:
     if ctx.cfg.engine != "codex":
         agents.lead_for(ctx, None if resume else prompt)
     _fall_back(ctx)
+    if ctx.base_note:
+        prompt = f"{prompt}\n\n{ctx.base_note}"
     if note := repo_commands.setup(ctx):
         prompt = f"{prompt}\n\n{note}"
     if ctx.cfg.engine == "codex":
@@ -704,7 +709,7 @@ def _review_feedback(ctx: HarnessContext) -> str:
         pr = git.find_pr(ctx.repo_slug, ctx.branch, ctx.cfg)
         if not pr:
             return ""
-        since = git.run(ctx.target, "log", "-1", "--format=%cI", check=False).strip()
+        since = git.last_work(ctx.target)
         said = git.feedback(pr, ctx.cfg, since=since)
     except git.GitError as err:
         print(f"! Could not read the PR's review: {err}", file=sys.stderr)
@@ -750,8 +755,37 @@ def _project_prompt(ctx: HarnessContext, instruction: str) -> str:
                                  where=handover.where_you_are(ctx), instruction=instruction)
 
 
-def _resume(ctx: HarnessContext, message: str | None, *, setup: bool = False, task: str = "") -> str | None:
+FIX_CONFLICT = """This task's PR can no longer be merged: {base} changed while it waited. This burst is only for that. Do the merge described below, make sure the work still holds with what it brought, and finish, which updates the same PR. Start nothing else."""
+
+
+def _nothing_to_resolve(ctx: HarnessContext, how: str) -> None:
+    """A burst for a PR's conflict that found none: the harness's merge, if there was one, is pushed, and the PR is
+    as done as it was. No model runs. `how`: at_start's."""
+    known = how in ("merged", "current")
+    ctx.terminal, ctx.said = "pr", {"conflict": "none" if known else "unknown"}
+    print("Nothing conflicts" + (": the base branch is merged in." if how == "merged" else ".") if known else
+          "Whether it conflicts could not be worked out: the PR is left as it is.")
+    try:
+        if how == "merged":
+            print(git.push(ctx.target, ctx.branch, remote=ctx.cfg.remote, auth=ctx.auth))
+    except git.GitError as err:
+        ctx.terminal, ctx.push_error, ctx.said = "push_failed", str(err), {"error": str(err)}
+        return
+    try:
+        ctx.pr_url = git.find_pr(ctx.repo_slug, ctx.branch, ctx.cfg) if ctx.repo_slug else None
+    except git.GitError as err:
+        print(f"! Could not look up the PR: {err}", file=sys.stderr)
+
+
+def _resume(ctx: HarnessContext, message: str | None, *, setup: bool = False, task: str = "",
+            fix_conflict: bool = False) -> str | None:
     print(git.sync_branch(ctx.target, ctx.branch, remote=ctx.cfg.remote, auth=ctx.auth))
+    how = base_branch.at_start(ctx, always=fix_conflict)
+    if fix_conflict:
+        if how != "conflict":
+            return _nothing_to_resolve(ctx, how)
+        fix = FIX_CONFLICT.format(base=f"{ctx.cfg.remote}/{ctx.cfg.base_branch}")
+        message = f"{fix}\n\n{message}" if message else fix
     if review := _review_feedback(ctx):
         message = f"{review}\n\n{message}" if message else review
     if setup:
@@ -796,7 +830,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     def body(ctx: HarnessContext) -> str | None:
         if _branch_exists(ctx):
             print(f"{ctx.branch} exists; resuming.")
-            return _resume(ctx, args.message, setup=args.setup, task=args.task or "")
+            return _resume(ctx, args.message, setup=args.setup, task=args.task or "",
+                           fix_conflict=getattr(args, "fix_conflict", False))
+        if getattr(args, "fix_conflict", False):
+            raise SystemExit(f"{ctx.branch} does not exist: it has no conflict to fix.")
         if not args.task and not args.setup and not project.is_project(ctx.target):
             # A project's plan is the task: a round with nothing more to say carries on with its milestone.
             raise SystemExit(f"{ctx.branch} does not exist yet, so --task is needed to start it.")
@@ -1382,6 +1419,9 @@ def main(argv: list[str] | None = None) -> int:
                                       "when the task's document is already in the base branch, is a next round: "
                                       "it carries on from the document, after earlier work was merged.")
     run.add_argument("--setup", action="store_true", help=SETUP_HELP)
+    run.add_argument("--fix-conflict", action="store_true",
+                     help="Only make the task's PR mergeable again: merge the base branch in, and have the model "
+                          "resolve what conflicts. With nothing in conflict no model runs.")
     run.set_defaults(func=cmd_run)
 
     rv = sub.add_parser("review", help="Review a task's open PR with a fresh context, read-only, and post it as the "

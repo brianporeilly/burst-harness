@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 import re
 import shlex
 import subprocess
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from typing import TYPE_CHECKING
@@ -196,13 +197,102 @@ def sync_branch(target: ExecTarget, branch: str, *, remote: str, auth: Auth = ()
     return f"On {branch}, up to date with {remote}/{branch}."
 
 
+# The subject of the harness's own merges of the base branch, which are nobody's work (last_work).
+BASE_MERGE = "Merge the base branch"
+MERGED_COMMITS = 20  # of the base's commits, how many are listed
+
+
+@dataclass(frozen=True)
+class BaseMerge:
+    """How merging the base branch into the task's went. `status`: "current" (nothing to merge), "merged",
+    "conflict" (undone: the branch is as it was), or "failed" (not fetched, or refused for another reason: `why`)."""
+
+    status: str
+    files: tuple[str, ...] = ()  # in conflict
+    commits: str = ""  # the base's new commits, a line each: with a conflict, those to its files
+    why: str = ""
+
+
+def merging(target: ExecTarget) -> bool:
+    """A merge is under way, not yet committed."""
+    return bool(run(target, "rev-parse", "--quiet", "--verify", "MERGE_HEAD", check=False))
+
+
+def unresolved(target: ExecTarget) -> tuple[str, ...]:
+    """The files still in conflict."""
+    return tuple(run(target, "-c", "core.quotePath=off", "diff", "--name-only", "--diff-filter=U",
+                     check=False).splitlines())
+
+
+def with_markers(target: ExecTarget, files: tuple[str, ...]) -> tuple[str, ...]:
+    """Which of `files` hold conflict markers."""
+    return tuple(run(target, "-c", "core.quotePath=off", "grep", "-lE", "^(<{7}|>{7}) ", "--",
+                     *(f":(top,literal){name}" for name in files), check=False).splitlines())
+
+
+def _fetch_base(target: ExecTarget, base: str, *, remote: str, auth: Auth) -> str:
+    """Fetch the base branch. Why it could not be, or ""."""
+    try:
+        run(target, "fetch", remote, base, auth=auth)
+    except GitError as err:
+        return str(err)
+    return ""
+
+
+def _has(target: ExecTarget, commit: str) -> bool:
+    return target.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], check=False).returncode == 0
+
+
+def behind(target: ExecTarget, base: str, *, remote: str, auth: Auth = ()) -> bool:
+    """Whether the remote's base branch, fetched now, has commits this branch doesn't. False when it can't be
+    fetched, which is said."""
+    if why := _fetch_base(target, base, remote=remote, auth=auth):
+        print(f"! Could not look at {remote}/{base} for changes: {why}", flush=True)
+        return False
+    return not _has(target, f"{remote}/{base}")
+
+
+def merge_in(target: ExecTarget, base: str, *, remote: str, auth: Auth = (), name: str = "",
+             email: str = "") -> BaseMerge:
+    """Merge the remote's base branch, fetched now, into the current one. The working tree must be clean. One that
+    conflicts is undone, and its files are returned."""
+    if why := _fetch_base(target, base, remote=remote, auth=auth):
+        return BaseMerge("failed", why=why)
+    ref = f"{remote}/{base}"
+    if _has(target, ref):
+        return BaseMerge("current")
+    log = ("log", "--oneline", "--no-decorate", f"-{MERGED_COMMITS}", f"HEAD..{ref}")
+    commits = run(target, *log, check=False)
+    try:
+        proc = target.run(["git", *_identity(name, email), "merge", "--no-verify", "-m", f"{BASE_MERGE} ({ref})", ref],
+                          check=False)
+    except ExecError as err:
+        raise GitError(_redact(str(err))) from err
+    if proc.returncode == 0:
+        return BaseMerge("merged", commits=commits)
+    files = unresolved(target)
+    if merging(target):
+        run(target, "merge", "--abort")
+    if not files:
+        return BaseMerge("failed", why=_redact((proc.stderr or proc.stdout).strip()))
+    return BaseMerge("conflict", files=files,
+                     commits=run(target, *log, "--", *(f":(top,literal){f}" for f in files), check=False))
+
+
+def last_work(target: ExecTarget) -> str:
+    """When the branch was last worked on: its last commit's time (ISO), the harness's merges of the base, and what
+    they brought, aside. "" with no commits."""
+    return run(target, "log", "-1", "--first-parent", "--invert-grep", f"--grep=^{BASE_MERGE} (", "--format=%cI",
+               check=False)
+
+
 def commit_all(target: ExecTarget, message: str, *, name: str = "", email: str = "") -> str:
     """Stage everything and commit.
 
     Identity is passed with -c rather than written into the repo config, so the
     harness never mutates a checkout it does not own.
     """
-    if not is_dirty(target):
+    if not is_dirty(target) and not merging(target):  # a merge that changed no file is still one to commit
         return "Nothing to commit; working tree already clean."
     run(target, "add", "-A")
     run(target, *_identity(name, email), "commit", "-m", message)
@@ -303,6 +393,22 @@ def pr_state(url: str, cfg: HarnessConfig | None = None) -> str:
     if proc.returncode != 0 or state not in ("open", "merged", "closed"):
         raise GitError(_redact(f"gh pr view failed: {(proc.stderr or proc.stdout).strip()}"))
     return state
+
+
+def pr_conflicts(url: str, cfg: HarnessConfig | None = None) -> bool | None:
+    """Whether an open PR conflicts with its base branch, as its forge says; None when it doesn't know (yet: a
+    forge works it out after each push). A Forgejo says only that a PR can't be merged, which it also does while
+    it is still looking, so one answer alone isn't to be relied on."""
+    host = _forge(cfg, url)
+    if host.kind == "forgejo":
+        try:
+            return forge.forgejo_pr_conflicts(host, url)
+        except forge.ForgeError as err:
+            raise GitError(_redact(str(err))) from err
+    if not PR_URL.fullmatch(url):
+        raise GitError(f"{url!r} is not a PR's URL.")
+    said = _gh(["pr", "view", url, "--json", "mergeable", "--jq", ".mergeable"], f"gh pr view {url}").strip().upper()
+    return {"CONFLICTING": True, "MERGEABLE": False}.get(said)
 
 
 def _gh(args: list[str], what: str, *, as_token: str = "") -> str:
