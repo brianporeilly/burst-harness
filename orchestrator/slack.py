@@ -332,6 +332,9 @@ class SlackBot:
             if record.get("by_merge"):
                 return (f":arrow_forward: The PR was merged, so round {len(record.get('rounds') or []) + 1} started "
                         f"by itself on `{record.get('branch')}`.")
+            if record.get("by_conflict"):
+                return (f":arrow_forward: The PR conflicts with `{record.get('base_branch')}`, so burst {count} started "
+                        "by itself to fix that.")
             return f":arrow_forward: Burst {count} started" + (" with your reply." if record.get("message") else ".")
         state = str(record.get("state") or "")
         if not record.get("repo"):
@@ -340,6 +343,8 @@ class SlackBot:
         text = ENDED.get(state, ":x: It failed (exit {exit}).").format(
             pr=record.get("pr") or "", branch=record.get("branch") or "", exit=record.get("exit"))
         parts = [text]
+        if said.get("conflict") == "none":
+            parts.append(f"Nothing had to be resolved: `{record.get('base_branch')}` is merged into it.")
         for key, label in (("summary", "Done"), ("next_step", "Next step"), ("questions", "Questions"), ("reason", "Why")):
             if said.get(key):
                 parts.append(f"*{label}:* {escape(str(said[key]))}")

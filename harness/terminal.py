@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
-from . import budget, git, ow_hook, project, repo_commands, review, setup_round, state, steering
+from . import base_branch, budget, git, ow_hook, project, repo_commands, review, setup_round, state, steering
 from .context import HarnessContext
 
 # How much of a failed check's output goes back to the model: its end, where test runners sum up.
@@ -88,7 +88,15 @@ def _wrap_up(ctx: HarnessContext, message: str) -> list[str]:
         ow_hook.stop_jobs(ctx)
     except Exception as err:  # noqa: BLE001 -- the commit matters more than the jobs' record
         print(f"! Could not check for ow jobs left running: {type(err).__name__}: {err}")
-    steps = [git.commit_all(ctx.target, message, name=cfg.git_user_name, email=cfg.git_user_email)]
+    steps = []
+    if git.merging(ctx.target) and git.unresolved(ctx.target):
+        # Never committed with its conflict markers: that would count as merged.
+        try:
+            git.run(ctx.target, "merge", "--abort")
+            steps.append("A merge with files still in conflict was undone; the next burst starts it again.")
+        except git.GitError as err:
+            print(f"! Could not undo a merge with files still in conflict: {err}")
+    steps.append(git.commit_all(ctx.target, message, name=cfg.git_user_name, email=cfg.git_user_email))
     if cfg.auto_push:
         try:
             steps.append(git.push(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth,
@@ -102,9 +110,13 @@ def _wrap_up(ctx: HarnessContext, message: str) -> list[str]:
 
 def finish(ctx: HarnessContext, *, title: str, body: str, next_step: str | None = None) -> str:
     """Check, review, commit, push, and open a PR. Raises ValueError if the task doc is over its cap,
-    CheckFailed (one) if check_command fails, ReviewGiven (one) with review_with's findings the first time."""
+    BaseConflict (one) if it conflicts with the base branch, CheckFailed (one) if check_command fails, ReviewGiven (one) with review_with's findings the first time."""
     cfg = ctx.cfg
     answer = body  # as given: what the body comes to below is the PR's
+    try:
+        base_branch.unfinished(ctx)
+    except base_branch.BaseConflict as conflict:
+        return _conflict(ctx, conflict)
     if cfg.check_command.strip() or cfg.review_with:
         # Committed and pushed before the check and the review, which can take long: a sandbox that reaches its
         # deadline meanwhile, or a refusal the lead never gets to fix, strands nothing.
@@ -125,6 +137,10 @@ def finish(ctx: HarnessContext, *, title: str, body: str, next_step: str | None 
                          "with them still open).")
     if hasattr(ctx, "docs_reminded") and (why := steering.docs_reminder(ctx, changed_files(ctx), RECORD_FILES)):
         raise ValueError(why)
+    try:  # before the check, which then runs on the work as it would be merged
+        base_branch.before_pr(ctx, title)
+    except base_branch.BaseConflict as conflict:
+        return _conflict(ctx, conflict)
     try:
         check(ctx)
     except CheckFailed as failed:
@@ -166,6 +182,15 @@ def finish(ctx: HarnessContext, *, title: str, body: str, next_step: str | None 
     if getattr(ctx, "answering_review", False):  # the PR was open already: its body would go nowhere
         steps.append(_answer(ctx, url, answer))
     return "\n".join([*steps, f"Opened {kind}: {url}"])
+
+
+def _conflict(ctx: HarnessContext, conflict: base_branch.BaseConflict) -> str:
+    """Back to the model to resolve; or paused by the harness, once it was told to pause and finished again anyway."""
+    if ctx.conflicts <= ctx.cfg.max_fixup_attempts:
+        raise conflict
+    base = f"{ctx.cfg.remote}/{ctx.cfg.base_branch}"
+    return pause(ctx, summary=f"Stopped trying to open a PR: the work still conflicts with {base}.",
+                 next_step=f"Merge {base} and resolve its conflicts.", by_harness=True) + f"\n{conflict}"
 
 
 ANSWER = "{mark}\n**The author's answer to the review**\n\n{body}"

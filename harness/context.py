@@ -59,6 +59,12 @@ class HarnessContext:
     handoffs: int = 0
     # check_command before a PR (terminal.check): how often it ran, and failed.
     checks: dict[str, int] = field(default_factory=dict)
+    # The base branch merged in (base_branch.py): what to say of it in the first prompt, the harness's own merge
+    # commit, the files that conflicted, and how often finishing was refused for a conflict.
+    base_note: str = ""
+    base_merge: str = ""
+    conflict_files: tuple[str, ...] = ()
+    conflicts: int = 0
     # setup_command before the model (repo_commands.setup): its exit code and seconds.
     setup: dict[str, object] = field(default_factory=dict)
     # review_with's review before the PR (review.py): who, its findings, and the outcome. Once a burst.

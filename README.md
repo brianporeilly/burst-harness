@@ -284,6 +284,24 @@ strands nothing. Then it runs the command in the repo:
   it's told to pause for review instead. A model that finishes again anyway is
   paused by the harness, with "Make `COMMAND` pass" as the next step.
 
+**Keeping up with the base branch.** Other PRs are merged while a task works.
+So that the agent deals with a conflict, rather than you finding it when you
+come to merge, the harness merges the base branch into the task's:
+
+- **As a burst resumes the branch.** The first prompt says what came in, such as
+  a change to the plan. If the two conflict, the merge is undone and doing it is
+  the burst's first job.
+- **When it finishes**, before `check_command`, which so runs on the work as it
+  would be merged. A conflict refuses the PR, as a failed check does, and after
+  `max_fixup_attempts` of them the task pauses.
+
+A merge is never committed with files still in conflict: a burst that ends in
+the middle of one has it undone, and the next starts it again. The base is
+merged in, never rebased onto, so nothing needs a forced push. If the base can't
+be fetched, nothing is held up. `merge_base = false` (in the repo's
+`.harness.toml`, say) turns this off. For a PR that comes to conflict while it
+waits for you, see `fix_conflicts` under [Orchestrator](#orchestrator).
+
 **A review before the PR.** `review_with = "NAME"` names a profile
 (`[agents.NAME]`) that reviews the change before a PR opens. When the lead
 finishes and any `check_command` passes, the profile runs read-only on the
@@ -405,7 +423,7 @@ Continuing the task yourself starts the count again, and so does a new round.
 **What a task needs from you.** `GET /api/tasks/SLUG` (and each task in
 `GET /api/tasks`) has `attention`: null while it runs, is queued, or needs
 nobody, else `{"why", "text"}`. `why` is one of: `question` (it asked),
-`review_stopped`, `failed`, `abandoned`, `push_failed`, `plan_limit` (with the
+`review_stopped`, `conflict` (its PR can't be merged), `failed`, `abandoned`, `push_failed`, `plan_limit` (with the
 reset time), `paused`, `roadmap_changed`, `checkpoint` (its PR's milestone asks
 a question: answer it, don't just merge), `approved` (yours to merge), `pr` (no
 review loop: yours to review), `merged` (the next round waits for you), or
@@ -1617,6 +1635,16 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
   task keeps its earlier rounds' branches and PRs (`rounds` in
   `GET /api/tasks/SLUG`). So a multi-step piece of work is one task: merge, then
   Continue.
+- **Conflicts.** The same look asks whether an open PR still merges into its
+  base, which another PR's merge can end. Once the forge has said twice that it
+  doesn't, the task says so (`attention`'s `conflict`), and continuing it
+  resolves it. With `fix_conflicts` (the form's "If its PR comes to conflict",
+  the same box on the task, or `POST /api/tasks/SLUG/fix-conflicts` with
+  `{"on": true}`; off by default) it starts a burst for that alone, `harness run
+  SLUG --fix-conflict`. That merges the base in, and the model runs only if
+  something has to be resolved, so it uses your plan or tokens only then. A
+  round starts up to three of these; continuing the task yourself starts the
+  count again. A draft on Forgejo isn't looked at: it never counts as mergeable.
 - **Cloning.** A task's Clone opens New task filled from it: its repo, prompt,
   model and settings, delegates, MCP servers, network, runner and options, to
   change before creating. The clone is a new task with a branch of its own, so it

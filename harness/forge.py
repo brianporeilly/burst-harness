@@ -253,14 +253,27 @@ def forgejo_review(forge: Forge, pr_url: str, verdict: str, body: str) -> str:
     raise ForgeError(f"{forge.name} refused the review ({status}): {_message(said) or 'no reason given'}")
 
 
-def forgejo_pr_state(forge: Forge, pr_url: str) -> str:
-    """A Forgejo PR's state: "open", "merged" or "closed"."""
+def forgejo_pr_conflicts(forge: Forge, pr_url: str) -> bool | None:
+    """Whether a Forgejo PR can't be merged into its base; None when it doesn't say (a draft is never mergeable)."""
+    said = _forgejo_pr(forge, pr_url)
+    if str(said.get("title") or "").upper().startswith(("WIP:", "[WIP]")) or said.get("draft"):
+        return None
+    return not said["mergeable"] if isinstance(said.get("mergeable"), bool) else None
+
+
+def _forgejo_pr(forge: Forge, pr_url: str) -> dict:
     match = FORGEJO_PR.fullmatch(pr_url)
     if not match:
         raise ForgeError(f"{pr_url!r} is not a {forge.name} PR's URL.")
     status, said = _api(forge, "GET", f"/repos/{match['owner']}/{match['repo']}/pulls/{match['number']}")
     if status != 200 or not isinstance(said, dict):
         raise ForgeError(f"{forge.name} could not say how {pr_url} is ({status}): {_message(said) or 'no reason'}")
+    return said
+
+
+def forgejo_pr_state(forge: Forge, pr_url: str) -> str:
+    """A Forgejo PR's state: "open", "merged" or "closed"."""
+    said = _forgejo_pr(forge, pr_url)
     if said.get("merged"):
         return "merged"
     return "open" if said.get("state") == "open" else "closed"

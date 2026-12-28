@@ -67,6 +67,7 @@ def cluster(monkeypatch):
     monkeypatch.setattr(Jobs, "_kubectl", lambda self, *args, stdin=None: fake(*args, stdin=stdin))
     monkeypatch.setattr("orchestrator.tasks.git.default_branch", lambda url, cfg=None: "main")
     monkeypatch.setattr("orchestrator.tasks.git.pr_state", lambda url, cfg=None: "open")  # no asking GitHub
+    monkeypatch.setattr("orchestrator.tasks.git.pr_conflicts", lambda url, cfg=None: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
     monkeypatch.setenv("HARNESS_NAMESPACE", "agent-sandbox-system")  # the orchestrator's settings go to the burst
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")  # the orchestrator's pod's, not for a burst

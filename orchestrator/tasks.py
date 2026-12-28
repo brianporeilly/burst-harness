@@ -47,6 +47,12 @@ ended in a PR merged, the next round is started then, as if Continue had been pr
 A round that ends any other way (paused, waiting on a question, abandoned, failed) stops there, so the
 task runs until the work runs out or it needs someone.
 
+An idle task's open PR is looked at for a conflict with its base too, which another PR's merge can cause. The
+forge has to say so twice, a look apart (`conflict`): it works it out after each push, and a Forgejo answers the
+same while it is still looking. The task then says so (`attention`), or, having opted in (`fix_conflicts`), starts
+a burst for that alone (harness `run --fix-conflict`): the base is merged in, and the model runs only when
+something has to be resolved. CONFLICT_FIXES of those a round, counted again when a person continues the task.
+
 A task can opt in to a review loop (`auto_review`: a reviewer, Claude Code with a model or a profile, and how
 many times its findings may be fixed, `max_cycles`). When a burst ends in a PR, a review of it is queued (as the
 Review button does: harness review, posted as the forge's reviewer). When the reviewer asks for changes, the
@@ -128,6 +134,8 @@ RESTARTS = 2
 # Who asks for a review the loop starts (auto_review).
 AUTO_REVIEW = "auto-review"
 AUTO_REVIEW_CYCLES = 3
+# How many bursts a round may start by itself to fix its PR's conflicts (fix_conflicts).
+CONFLICT_FIXES = 3
 # A reviewer marks a blocking point it raised before, and still sees, so (review.PR_SYSTEM).
 STILL_BLOCKING = re.compile(r"\bstill blocking\b", re.IGNORECASE)
 # States in which nothing is running or waiting to run.
@@ -349,6 +357,8 @@ class TaskRunner:
             # repo alone keeps its bursts from reading the forge's other repos. "" for the forge's.
             "git_credential": git_credential, "reviewer_credential": reviewer_credential,
             "auto_continue": bool(raw.get("auto_continue")) and url is not None,
+            # A PR that comes to conflict with its base gets a burst to fix that by itself.
+            "fix_conflicts": bool(raw.get("fix_conflicts")) and url is not None,
             # Each PR reviewed, and the reviewer's findings fixed by itself: None, or the reviewer and max_cycles.
             "auto_review": self._auto_review(raw.get("auto_review")) if url is not None else None,
             # Each burst carries on the last one's conversation, rather than starting from the repo (the task
@@ -384,7 +394,7 @@ class TaskRunner:
                 "allow", "runner", "pool", "base_branch", "git_credential", "reviewer_credential")}
         spec["context_window"] = record.get("context_window") or 0
         spec.update(record.get("settings") or {})  # effort, thinking, max_tokens, model_params
-        for key in ("draft", "auto_continue", "keep_conversation", "setup", "notify"):
+        for key in ("draft", "auto_continue", "fix_conflicts", "keep_conversation", "setup", "notify"):
             spec[key] = bool(record.get(key))
         spec["auto_review"] = record.get("auto_review")
         spec["from"] = slug
@@ -645,12 +655,12 @@ class TaskRunner:
         record.pop("review", None), record.pop("review_by", None)
 
     def resume(self, slug: str, message: str = "", *, merged: bool = False, model: str = "",
-               fixing: bool = False) -> dict[str, Any]:
+               fixing: bool = False, conflict: bool = False) -> dict[str, Any]:
         """Queue another burst: with the user's reply, or to carry on from where it stopped. Once the task's
         PR is merged, the burst starts the task's next round. `merged`: started by auto_continue, not a person.
         `model`: the task's model from this burst on (its provider and engine stay), "" to keep its own.
         `fixing`: started by the review loop, for what the reviewer asked; a person continuing starts its count
-        again."""
+        again. `conflict`: started by fix_conflicts, for the open PR's conflict alone; likewise."""
         model = model.strip()
         if model:
             try:
@@ -664,6 +674,8 @@ class TaskRunner:
                 raise TasksError(f"{slug} is {record['state']}: wait for it to stop first.")
             if record["state"] == "answered" and not message.strip():
                 raise TasksError(f"{slug} is answered: say what to ask next.")
+            if conflict and (record["state"] != "pr" or record.get("pr_state") != "open"):
+                raise TasksError(f"{slug}'s PR is no longer open: there is no conflict to fix.")
             kept = record.get("sandbox") if record["state"] == "merged" else None
             if record["state"] == "merged":
                 self._next_round(record)
@@ -674,10 +686,14 @@ class TaskRunner:
                                   profile=None)
                 record.update(model=model, switched_model=model)
                 record.pop("uses", None)  # a profile a router chose: the model chosen now is what works on it
-            if not fixing and record.get("auto_review"):
+            if conflict:
+                record["conflict_fixes"] = int(record.get("conflict_fixes") or 0) + 1
+            elif not fixing:
+                record["conflict_fixes"] = 0
+            if not fixing and not conflict and record.get("auto_review"):
                 record["review_status"] = {**(record.get("review_status") or {}), "cycles": 0, "stopped": None}
             record.update(state="queued", queued=time.time_ns(), message=message.strip() or None, restarts=0,
-                          by_merge=merged)
+                          by_merge=merged, by_conflict=conflict)
             self._write(record)
         if kept:
             self._release(slug, kept)  # on the merged branch: of no use to the next round
@@ -763,7 +779,8 @@ class TaskRunner:
         rounds = [*record.get("rounds", []), {"branch": record["branch"], "pr": record.get("pr"),
                                               "pr_state": record.get("pr_state")}]
         record.update(rounds=rounds, branch=f"{rounds[0]['branch']}-{len(rounds) + 1}", pr=None, pr_state=None,
-                      pr_checked=None, sandbox=None, review_status=None)
+                      pr_checked=None, sandbox=None, review_status=None, conflict=None, conflict_seen=None,
+                      conflict_fixes=0)
 
     def auto_continue(self, slug: str, on: bool) -> dict[str, Any]:
         """Turn carrying on by itself on or off. Turned on for a task whose PR is already merged, it starts
@@ -776,6 +793,16 @@ class TaskRunner:
             self._write(record)
         if on and record["state"] == "merged":
             return self.resume(slug)
+        return _summary(record)
+
+    def fix_conflicts(self, slug: str, on: bool) -> dict[str, Any]:
+        """Turn fixing its PR's conflicts by itself on or off. One already seen is acted on at the next look."""
+        with self.lock:
+            record = self._read(slug)
+            if not record.get("repo"):
+                raise TasksError(f"{slug} is a question: it has no PR to conflict with anything.")
+            record["fix_conflicts"] = bool(on)
+            self._write(record)
         return _summary(record)
 
     def notify(self, slug: str, on: bool) -> dict[str, Any]:
@@ -798,7 +825,9 @@ class TaskRunner:
     def check_pr(self, slug: str, fresh: int, *, auto: bool = True) -> None:
         """Look at the task's PR on GitHub, unless it was looked at in the last `fresh` seconds, and note
         its state; a merged PR makes an idle task `merged`, and, with `auto` and the task's auto_continue,
-        starts its next round if the round ended in that PR. Trouble asking is printed, not raised."""
+        starts its next round if the round ended in that PR. With `auto`, an open one is looked at for a conflict
+        with its base too, which starts a burst to fix it if the task has fix_conflicts. Trouble asking is printed,
+        not raised."""
         try:
             record = self._read(slug)
         except TasksError:
@@ -813,7 +842,14 @@ class TaskRunner:
         except git.GitError as err:
             print(f"tasks: {slug}: {err}", flush=True)
             found = None
-        carry_on = False
+        conflicts = None  # not known, or not asked
+        if auto and found == "open" and record["state"] == "pr":
+            try:
+                with self._forge_overlay(record["repo"], record.get("git_credential") or ""):
+                    conflicts = git.pr_conflicts(pr, self.base)
+            except git.GitError as err:
+                print(f"tasks: {slug}: {err}", flush=True)
+        carry_on = fix = False
         with self.lock:
             try:
                 record = self._read(slug)
@@ -831,7 +867,18 @@ class TaskRunner:
                         print(f"tasks: {slug}: its PR is merged, but it changed the project's roadmap: the next "
                               "round waits for a person to continue it.", flush=True)
                     record["state"] = "merged"
+            if conflicts is not None and record.get("state") == "pr":
+                record["conflict"] = conflicts and bool(record.get("conflict_seen"))  # said twice
+                record["conflict_seen"] = conflicts
+                fix = record["conflict"] and _fixes_conflict(record)
             self._write(record)
+        if fix:
+            print(f"tasks: {slug}: its PR conflicts with {record.get('base_branch')}; fixing it (fix_conflicts).",
+                  flush=True)
+            try:
+                self.resume(slug, conflict=True)
+            except TasksError as err:  # merged, removed or continued meanwhile
+                print(f"tasks: {slug}: {err}", flush=True)
         if carry_on:
             print(f"tasks: {slug}: its PR is merged; starting its next round (auto_continue).", flush=True)
             try:
@@ -1030,6 +1077,8 @@ class TaskRunner:
             argv += ["--branch", record["branch"]]  # a later round's own branch, which the harness starts from the base
         if record.get("message"):
             argv += ["--message", record["message"]]
+        if record.get("by_conflict"):
+            argv += ["--fix-conflict"]
         return argv
 
     def _config(self, record: dict[str, Any]) -> HarnessConfig:
@@ -1166,6 +1215,8 @@ class TaskRunner:
             return
         record["bursts"].append({"started": _now(), "message": record.get("message"), "offset": offset,
                                  **({"by_merge": True} if record.get("by_merge") else {}),
+                                 **({"by_conflict": True} if record.get("by_conflict") and not record.get("review")
+                                    else {}),
                                  **({"review": {**record["review"], "by": record.get("review_by") or ""}}
                                     if record.get("review") else {}),
                                  **({"model": record.pop("switched_model")}
@@ -1228,7 +1279,8 @@ class TaskRunner:
                 if result.get("pr") and result["pr"] != record.get("pr"):
                     record.update(pr_state="open", pr_checked=time.time())  # just opened
                 record.update(state=state, pr=result.get("pr") or record.get("pr"), message=None, cancelling=False,
-                              said=result.get("said") if isinstance(result.get("said"), dict) else None)
+                              said=result.get("said") if isinstance(result.get("said"), dict) else None,
+                              conflict=None, conflict_seen=None)  # pushed since: looked at afresh
                 record.pop("pid", None), record.pop("job", None)
                 kept = str(result.get("target") or "")
                 if result.get("kept") and self._keepable(kept):
@@ -1236,7 +1288,8 @@ class TaskRunner:
                 elif record.get("sandbox") and state in FINISHED:
                     # Attached to an earlier burst's sandbox, which the harness leaves alone: release it here.
                     done_with, record["sandbox"] = record["sandbox"], None
-                if state == "pr" and record.get("auto_review") and not record.get("cancelling"):
+                untouched = bool((record["said"] or {}).get("conflict"))  # a --fix-conflict no model had to run for
+                if state == "pr" and record.get("auto_review") and not record.get("cancelling") and not untouched:
                     review = record["auto_review"]
                 self._write(record)
         if done_with:
@@ -1399,7 +1452,7 @@ def _sandbox_line(output: Path, burst: dict[str, Any]) -> dict[str, Any] | None:
 
 def attention(record: dict[str, Any]) -> dict[str, str] | None:
     """What the task needs from a person now, if anything: {"why", "text"}, for a controller, the page and Slack.
-    `why`: question, review_stopped, failed, abandoned, push_failed, plan_limit, paused, roadmap_changed,
+    `why`: question, review_stopped, conflict (its PR can't be merged as the base is now), failed, abandoned, push_failed, plan_limit, paused, roadmap_changed,
     checkpoint, approved, pr (no review loop: the PR is yours to review), or merged (the next round waits for you).
     None while it runs or is queued, or when nothing is waiting on a person."""
     state = str(record.get("state") or "")
@@ -1431,6 +1484,10 @@ def attention(record: dict[str, Any]) -> dict[str, str] | None:
         return None
     if loop.get("stopped"):
         return {"why": "review_stopped", "text": str(loop["stopped"])}
+    if record.get("conflict") and not _fixes_conflict(record):
+        tried = int(record.get("conflict_fixes") or 0)
+        return {"why": "conflict", "text": f"the PR conflicts with {record.get('base_branch') or 'its base'}"
+                + (f", still after {tried} burst(s) to fix it" if tried else "") + ": continue the task to resolve it"}
     if found.get("plan_change") == "roadmap":
         return {"why": "roadmap_changed", "text": "the PR changes the roadmap: review the plan changes at its top"}
     if found.get("checkpoint"):
@@ -1442,6 +1499,11 @@ def attention(record: dict[str, Any]) -> dict[str, str] | None:
     if record.get("auto_review"):
         return None  # its review comes next, by itself
     return {"why": "pr", "text": "the PR is yours to review and merge"}
+
+
+def _fixes_conflict(record: dict[str, Any]) -> bool:
+    """Whether a conflict of the task's PR is fixed by itself: it opted in, and has bursts left for it."""
+    return bool(record.get("fix_conflicts")) and int(record.get("conflict_fixes") or 0) < CONFLICT_FIXES
 
 
 def _roadmap_changed(record: dict[str, Any]) -> bool:
@@ -1501,7 +1563,7 @@ def _token(record: dict[str, Any]) -> dict[str, Any]:
 
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in (
-        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
+        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "fix_conflicts", "conflict", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
         "state", "pr", "pr_state", "rounds", "message", "restarts", "sandbox", "said", "server_wait", "egress",
         "allow", "runner", "pool", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
         "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1],

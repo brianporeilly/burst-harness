@@ -71,6 +71,8 @@ def harness(monkeypatch):
     fake.prs = {}  # PR URL -> what GitHub says of it; "open" if not given
     fake.asked = []
     monkeypatch.setattr(tasks_module.git, "pr_state", lambda url, cfg=None: fake.asked.append(url) or fake.prs.get(url, "open"))
+    fake.conflicts = {}  # PR URL -> whether it conflicts with its base; False if not given
+    monkeypatch.setattr(tasks_module.git, "pr_conflicts", lambda url, cfg=None: fake.conflicts.get(url, False))
     return fake
 
 
@@ -616,6 +618,8 @@ def test_the_tasks_api(tmp_path, harness):
     switched = client.post("/api/tasks/readme/auto-continue", json={"on": True}, headers=signed_in)
     assert switched.status_code == 200 and switched.json()["auto_continue"] is True
     assert client.post("/api/tasks/readme/auto-continue", json={"on": True}, headers={"Remote-User": "b"}).status_code == 403
+    fixing = client.post("/api/tasks/readme/fix-conflicts", json={"on": True}, headers=signed_in)
+    assert fixing.status_code == 200 and fixing.json()["fix_conflicts"] is True
     bad = client.post("/api/tasks", json={"repo": "nope", "prompt": "x"}, headers=signed_in)
     assert bad.status_code == 400 and "not a repo" in bad.json()["error"]
     assert client.post("/api/tasks/readme/continue", headers=signed_in).status_code == 400  # still running

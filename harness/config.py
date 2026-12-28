@@ -415,6 +415,9 @@ class HarnessConfig:
     # Each burst's transcript (transcript.py) is written to the driver's state directory; the newest this many
     # are kept for each task. 0: none written.
     transcripts_kept: int = 20
+    # Merge the base branch into the task's as each burst resumes it, and again before its PR (base_branch.py), so a
+    # conflict is the model's to resolve while it works rather than yours to find when merging.
+    merge_base: bool = True
     # A command finish_with_pr runs in the repo before anything is pushed (its tests, say: `uv run pytest -q`).
     # Failing, the PR is refused with its output for the model to fix; after max_fixup_attempts failures it is
     # told to pause_for_review instead. Stopped after check_timeout seconds. Empty: no check.
@@ -537,6 +540,7 @@ REPO_SETTABLE = frozenset({
     "docs_dir", "doc_max_bytes", "skills_dir", "repo_instructions", "repo_instructions_max_bytes", "resume_from",
     "offload_max_result_tokens", "offload_preview_tokens", "window_size", "pin_first",
     "proactive_compression", "cache_ttl",
-    "max_fixup_attempts", "require_clean_tree", "check_command", "check_timeout",
+    "max_fixup_attempts", "require_clean_tree", "merge_base", "check_command",
+    "check_timeout",
     "setup_command", "setup_timeout", "record_nudge_calls", "record_send_back", "docs_style",
 })
