@@ -110,13 +110,16 @@ STUCK = frozenset(("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "Crea
                    "CreateContainerError", "CrashLoopBackOff"))
 
 
-def wait_ready(cfg: HarnessConfig, claim: str, *, timeout: int | None = None,
-               clock: Any = time.monotonic, sleep: Any = time.sleep) -> str:
+def wait_ready(cfg: HarnessConfig, claim: str, *, clock: Any = time.monotonic, sleep: Any = time.sleep) -> str:
     """Block until the claim is Ready; return its sandbox's pod name. While it waits it says what the sandbox is
     doing (being scheduled, pulling its image...) when that changes, and every minute regardless, so a slow start
-    is not silence; and if it gives up, what the sandbox was doing then."""
-    timeout = cfg.claim_ready_timeout if timeout is None else timeout
-    start = clock()
+    is not silence; and if it gives up, what the sandbox was doing then. Time spent pulling the image does not count
+    towards claim_ready_timeout, up to claim_pull_timeout in all: a pull ends by itself, and giving up on one that
+    is under way only means starting over."""
+    timeout = cfg.claim_ready_timeout
+    longest = max(timeout, cfg.claim_pull_timeout)
+    start = looked = clock()
+    pulled = 0.0  # seconds spent pulling, so far
     said, said_at, state = "", start, ""
     while True:
         found = json.loads(_kubectl(cfg, "get", "sandboxclaim", claim, "-o", "json") or "{}")
@@ -129,14 +132,20 @@ def wait_ready(cfg: HarnessConfig, claim: str, *, timeout: int | None = None,
             if said:
                 print(f"{claim} is ready after {_took(clock() - start)}.", flush=True)
             return pod
+        was_pulling = state.startswith("pulling")
         state = sandbox_state(cfg, pod, status)
-        waited = clock() - start
-        if waited >= timeout:
+        now = clock()
+        if was_pulling:
+            pulled += now - looked
+        looked, waited = now, now - start
+        pulling = state.startswith("pulling")
+        limit = longest if pulling else min(longest, timeout + pulled)
+        if waited >= limit:
             raise AgentSandboxError(f"{claim} was not ready after {_took(waited)}: {state}" + (
-                f" ({PULL_HINT})" if state.startswith("pulling") else "") + ". Nothing ran in it.")
+                f" ({PULL_HINT})" if pulling else "") + ". Nothing ran in it.")
         if state != said or clock() - said_at >= READY_SAY_EVERY:
-            hint = f" ({PULL_HINT})" if state.startswith("pulling") and state != said else ""
-            print(f"Waiting for {claim} to be ready ({_took(waited)} so far, at most {_took(timeout)}): "
+            hint = f" ({PULL_HINT})" if pulling and state != said else ""
+            print(f"Waiting for {claim} to be ready ({_took(waited)} so far, at most {_took(limit)}): "
                   f"{state}{hint}.", flush=True)
             said, said_at = state, clock()
         sleep(READY_POLL)
