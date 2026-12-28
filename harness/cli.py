@@ -1071,11 +1071,16 @@ def cmd_session(args: argparse.Namespace) -> int:
         if not args.name:
             raise SystemExit(f"harness session {args.action} needs a session name.")
         if args.action == "start":
+            given = {} if args.repos is None else {"repos": tuple(r.strip() for r in args.repos.split(",") if r.strip())}
+            if args.task_credential is not None:
+                given["task_credential"] = args.task_credential
+            if given and sessions is not cluster_session:
+                raise SystemExit("--repos and --task-credential are for a claude-remote session, on a cluster.")
             print(sessions.start(cfg, args.name, port=args.port or 0, bind=args.bind or "", config_file=args.opencode_config or "",
                                 terminal=args.terminal, terminal_port=args.terminal_port or 0,
                                 idle=args.idle, lifetime=args.lifetime, agent=args.session_agent,
                                 allow=tuple(h.strip() for h in args.allow.split(",") if h.strip())
-                                if args.allow is not None else None))
+                                if args.allow is not None else None, **given))
         elif args.action == "stop":
             print(sessions.stop(cfg, args.name))
         else:
@@ -1467,11 +1472,18 @@ def main(argv: list[str] | None = None) -> int:
     sess.add_argument("--bind", help="Host address the UI listens on (default 127.0.0.1; a LAN address or "
                                      "0.0.0.0 to reach it from other machines).")
     # Its own dest: `agent` is the global --agent, a model profile's name.
-    sess.add_argument("--agent", dest="session_agent", choices=session.AGENTS,
-                      help="Use opencode's web UI or a browser terminal running Claude Code or Codex. "
+    sess.add_argument("--agent", dest="session_agent", choices=session.CLUSTER_AGENTS,
+                      help="Use opencode's web UI or a browser terminal running Claude Code or Codex, or on a cluster "
+                           "claude-remote: Claude Code, used from the Claude app. "
                            "Default: as the session was last started; opencode for a new one.")
     sess.add_argument("--allow", help="The session's own allowlist entries, comma-separated (host or host:port), "
                                       "kept with it and added to the defaults each start. Replaces what it had.")
+    sess.add_argument("--repos", help="For claude-remote: the repos to clone, comma-separated, each "
+                                      "https://host/owner/repo.git, with =CREDENTIAL after it to name the credential "
+                                      "holding a token for it. Replaces what it had.")
+    sess.add_argument("--task-credential", dest="task_credential", metavar="NAME",
+                      help="For claude-remote: the credential holding a (limited) orchestrator API token, to create "
+                           "tasks with. Needs orchestrator_url.")
     sess.add_argument("--terminal", action=argparse.BooleanOptionalAction, default=None,
                       help="Also serve a terminal in the browser (zellij), behind its own login token. "
                            "Default: as the session was last started; off for a new one.")

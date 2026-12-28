@@ -300,6 +300,9 @@ class HarnessConfig:
     # add each UI's own password or token, so the browser needs neither. A
     # session is refused unless such a policy is there. See cluster_session.py.
     session_sign_in: bool = False
+    # Where the orchestrator is reached (https://orchestrator.example.com), for a claude-remote session that
+    # creates tasks there (harness/remote_session.py).
+    orchestrator_url: str = ""
     # Keep the claim or started container after a terminal state (to inspect it).
     keep_claim: bool = False
 
