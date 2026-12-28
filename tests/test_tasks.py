@@ -931,3 +931,22 @@ def test_a_burst_that_says_nothing_of_how_it_ended_failed_whatever_the_last_one_
     harness.started[1][1].finish(137)  # killed: its output has only the first burst's result
     found = _settled(runner, "t", "failed")
     assert found["bursts"][1]["state"] == "failed" and found["attention"]["why"] == "failed" and found["pr"] == PR1
+
+
+def test_a_side_task_is_one_in_every_burst_and_its_reviews(tmp_path, harness):
+    runner = _runner(tmp_path)
+    runner.create({"repo": "me/proj", "prompt": "x", "slug": "t", "side": True})
+    assert harness.argv()[-1] == "--side" and runner.clone_spec("t")["side"] is True
+    harness.started[0][1].finish(0, state="pr", pr=PR1)
+    _settled(runner, "t", "pr")
+    runner.review("t", {})
+    assert "review" in harness.argv() and "--side" in harness.argv()
+    harness.started[1][1].finish(0, state="reviewed", said={"review": "Fine.", "verdict": "approve"})
+    _settled(runner, "t", "pr")
+    harness.prs[PR1] = "merged"
+    runner.resume("t", "More.")
+    assert "--side" in harness.argv()
+    with pytest.raises(TasksError, match="one or the other"):
+        runner.create({"repo": "me/proj", "prompt": "x", "side": True, "setup": True})
+    runner.create({"prompt": "Why?", "slug": "q", "side": True})
+    assert runner.task("q")["side"] is False

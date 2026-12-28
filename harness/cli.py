@@ -41,6 +41,7 @@ from . import (
     runner,
     session,
     state,
+    terminal,
     transcript,
 )
 from .agent import OutputLimit, build_agent, call
@@ -604,11 +605,28 @@ otherwise the task document): you are given a note once. A burst that was cut sh
 check. When you finish or pause, say for each note what you did with it, and answer any that is a question."""
 
 
+SIDE = """This is a side task. The repo is a project, and another task works through its plan at the same time. Your \
+record is the task document. Leave {files} as they are, whatever the repo's instructions say about keeping them: \
+changes to them would conflict with the other task's, and they are kept out of this PR. Read PLAN.md where you need \
+the design, but don't start on its milestones. If the plan, its progress or the backlog should change because of this \
+work, say so in the PR's body. Keep to what this task asks."""
+
+
+def _project_or_side(ctx: HarnessContext) -> bool:
+    """Decide, with the branch checked out, whether this burst is one of the project's (ctx.project). A side task
+    never is; in a repo with no plan it is a task like any other."""
+    found = project.is_project(ctx.target)
+    ctx.project, ctx.side = found and not ctx.side, found and ctx.side
+    return ctx.project
+
+
 def _drive(ctx: HarnessContext, prompt: str, *, resume: bool) -> str | None:
     """Run one headless burst with the configured engine. Returns the usage report."""
     if ctx.cfg.engine != "codex":
         agents.lead_for(ctx, None if resume else prompt)
     _fall_back(ctx)
+    if ctx.side:
+        prompt = f"{prompt}\n\n{SIDE.format(files=', '.join(sorted(terminal.RECORD_FILES)))}"
     if ctx.notes:
         prompt = f"{prompt}\n\n{NOTES.format(notes=chr(10).join(f'- {note.strip()}' for note in ctx.notes))}"
     if ctx.base_note:
@@ -676,8 +694,7 @@ def _start(ctx: HarnessContext, task: str, message: str | None = None, *, setup:
     print(git.start_branch(ctx.target, ctx.branch, base=ctx.cfg.base_branch, remote=ctx.cfg.remote, auth=ctx.auth))
     if setup:
         return _setup(ctx, task, message, resume=False)
-    ctx.project = project.is_project(ctx.target)
-    if ctx.project:
+    if _project_or_side(ctx):
         print(f"{project.PLAN} has a roadmap: a project, recorded in {project.PROGRESS}.")
         instruction = "\n\n".join(part for part in (f"The person's message: {task}" if task else "", message or "")
                                     if part) or PROJECT_CARRY_ON
@@ -802,7 +819,7 @@ def _resume(ctx: HarnessContext, message: str | None, *, setup: bool = False, ta
         message = f"{review}\n\n{message}" if message else review
     if setup:
         return _setup(ctx, task, message, resume=True)
-    ctx.project = project.is_project(ctx.target)
+    _project_or_side(ctx)
     asks = handover.take_asks(ctx.cfg.resolve_state_dir(ctx.state_key), ctx.slug)
     if ctx.cfg.resume_from == "snapshot":  # the question is in the restored conversation
         return _drive(ctx, message or (PROJECT_RESUME_PROMPT if ctx.project else RESUME_PROMPT), resume=True)
@@ -826,6 +843,11 @@ SETUP_HELP = ("The setup round: turn a foundation document in the repo, or --tas
               "a project whose plan passes the check.")
 
 
+SIDE_HELP = ("A side task in a project whose plan another task works through: it keeps a task document of its own, and "
+             "its PR leaves PLAN.md, PROGRESS.md and the rest of the record alone. In a repo with no plan it changes "
+             "nothing.")
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     return _session(args, lambda ctx: _start(ctx, args.task, setup=args.setup))
 
@@ -840,6 +862,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     Idempotent, so a CronJob or a button can fire the same command every time.
     """
     def body(ctx: HarnessContext) -> str | None:
+        ctx.side = bool(getattr(args, "side", False))
+        if ctx.side and args.setup:
+            raise SystemExit("--side is for a project that has its plan, and --setup writes one: give one or the other.")
         ctx.notes = tuple(note for note in getattr(args, "note", None) or () if note.strip())
         if _branch_exists(ctx):
             print(f"{ctx.branch} exists; resuming.")
@@ -847,7 +872,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                            fix_conflict=getattr(args, "fix_conflict", False))
         if getattr(args, "fix_conflict", False):
             raise SystemExit(f"{ctx.branch} does not exist: it has no conflict to fix.")
-        if not args.task and not args.setup and not project.is_project(ctx.target):
+        if not args.task and not args.setup and (ctx.side or not project.is_project(ctx.target)):
             # A project's plan is the task: a round with nothing more to say carries on with its milestone.
             raise SystemExit(f"{ctx.branch} does not exist yet, so --task is needed to start it.")
         return _start(ctx, args.task or "", args.message, setup=args.setup)
@@ -885,7 +910,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         minutes, calls = args.max_minutes or cfg.pr_review_max_minutes, args.max_calls or cfg.pr_review_max_calls
         ctx.cfg = replace(cfg, review_max_minutes=minutes, review_max_calls=calls, max_model_calls=calls,
                           max_burst_minutes=minutes, max_cost_usd=0.0)
-        ctx.project = project.is_project(ctx.target)  # the brief carries the milestone, not a task document
+        ctx.side = bool(getattr(args, "side", False))
+        _project_or_side(ctx)  # a project's brief carries the milestone, not a task document
         try:
             findings, by = review.of_pr(ctx, args.pr or "", args.by or "", replay=args.replay,
                                         instructions=args.instructions or "", exclude=tuple(args.exclude))
@@ -1433,6 +1459,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("slug")
     run.add_argument("--task", help="What to do. Needed only when the task has not started yet.")
     run.add_argument("--message", help="Instruction for this burst, when resuming, or for a next round.")
+    run.add_argument("--side", action="store_true", help=SIDE_HELP)
     run.add_argument("--note", action="append", metavar="TEXT",
                      help="Something to take into account besides the work this burst would do anyway, which "
                           "--message replaces. Can be given more than once.")
@@ -1450,6 +1477,8 @@ def main(argv: list[str] | None = None) -> int:
                                        "reviewer token): with --by a profile, or with engine=claude-code (--model).")
     rv.add_argument("slug")
     rv.add_argument("--pr", help="The PR's URL. With --replay, only named in the brief.")
+    rv.add_argument("--side", action="store_true", help="The PR is a side task's (run --side): reviewed against its "
+                                                        "task document, not the project's milestone.")
     rv.add_argument("--branch", help="The PR's branch (default: the branch prefix and the slug).")
     rv.add_argument("--by", help="A profile ([agents.NAME]) to review with, rather than Claude Code.")
     rv.add_argument("--replay", action="store_true", help="Review the change from --base to --head as it stood, "

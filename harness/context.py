@@ -46,7 +46,6 @@ class HarnessContext:
     # What the run said its end was about, for whatever launched it (HARNESS_RESULT's `said`): a pause's
     # next step and questions, an abandon's reason, the questions it stopped on.
     said: dict[str, object] = field(default_factory=dict)
-    notes: list[str] = field(default_factory=list)
     # The repo's instruction files the agent was given (repo_rules.py), for HARNESS_RESULT's `context_files`.
     context_files: list[dict[str, object]] = field(default_factory=list)
     # For HARNESS_RESULT's `metrics` (metrics.py): when the run started, the lead's numbers as its engine
@@ -84,6 +83,10 @@ class HarnessContext:
     # A project (project.py): the repo's PLAN.md has a roadmap, so PROGRESS.md and DECISIONS.md are the record,
     # not the task document. Decided as the burst starts (cli._drive), once its branch is checked out.
     project: bool = False
+    # A side task (run --side) in such a repo: another task works through the plan, so this one keeps a task
+    # document and leaves the plan's files alone (cli._project_or_side). Whether finishing was refused for them.
+    side: bool = False
+    side_refused: bool = False
     # This burst's entry in PROGRESS.md's log, made the first time something is recorded (terminal.log_heading).
     log_heading: str = ""
     # What the burst recorded through the tools, for metrics' `records`: progress, decisions, plan_changes, backlog,

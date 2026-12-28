@@ -348,6 +348,9 @@ class TaskRunner:
             context_window, settings = 0, {}
         else:
             provider, context_window, settings, uses = self._own_model(raw, engine, provider, base_url, model)
+        if raw.get("side") and raw.get("setup"):
+            raise TasksError("A side task is for a project that has its plan, and the setup round writes one: choose "
+                             "one or the other.")
         delegate_to = self._delegates(raw)
         mcp_chosen = self._mcp(raw, engine)
         egress_mode = str(raw.get("egress") or "").strip()
@@ -380,6 +383,8 @@ class TaskRunner:
             # The setup round (harness --setup): its first round turns a foundation document, or the prompt, into the
             # project's plan, ending in a PR; merging it approves the plan, and later rounds build it.
             "setup": bool(raw.get("setup")) and url is not None,
+            # A side task (harness --side) in a project whose plan another task works through.
+            "side": bool(raw.get("side")) and url is not None,
             "branch": self.base.branch_prefix + slug if url else None, "created": _now(), "created_by": user,
             "state": "queued", "queued": time.time_ns(), "pr": None, "message": None, "restarts": 0, "bursts": [],
             "sandbox": None, "said": None, "slack": slack,
@@ -406,7 +411,7 @@ class TaskRunner:
                 "allow", "runner", "pool", "base_branch", "git_credential", "reviewer_credential")}
         spec["context_window"] = record.get("context_window") or 0
         spec.update(record.get("settings") or {})  # effort, thinking, max_tokens, model_params
-        for key in ("draft", "auto_continue", "fix_conflicts", "keep_conversation", "setup", "notify"):
+        for key in ("draft", "auto_continue", "fix_conflicts", "keep_conversation", "setup", "side", "notify"):
             spec[key] = bool(record.get(key))
         spec["auto_review"] = record.get("auto_review")
         spec["from"] = slug
@@ -1098,6 +1103,7 @@ class TaskRunner:
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
                            *(["--effort", review["effort"]] if review.get("effort") else []),
                            "review", record["slug"], "--replay", "--base", replay["base"], "--head", replay["head"],
+                           *(["--side"] if record.get("side") else []),
                            *(["--pr", replay["pr"]] if replay.get("pr") else []),
                            *([f"--instructions={replay['instructions']}"] if replay.get("instructions") else []),
                            *(f"--exclude={path}" for path in replay.get("exclude") or ()),
@@ -1108,6 +1114,7 @@ class TaskRunner:
             return argv + [*(["--model", review["model"]] if review.get("model") else []),
                            *(["--effort", review["effort"]] if review.get("effort") else []),
                            "review", record["slug"], "--pr", record["pr"],
+                           *(["--side"] if record.get("side") else []),
                            *(["--branch", record["branch"]] if record.get("branch") else []),
                            *(["--by", review["profile"]] if review.get("profile") else [])]
         if record.get("sandbox"):
@@ -1123,6 +1130,8 @@ class TaskRunner:
             argv += ["--branch", record["branch"]]  # a later round's own branch, which the harness starts from the base
         if record.get("message"):
             argv += ["--message", record["message"]]
+        if record.get("side"):
+            argv += ["--side"]
         if record.get("by_conflict"):
             argv += ["--fix-conflict"]
         return argv + [f"--note={note['text']}" for note in _notes_for_burst(record)]
@@ -1655,7 +1664,7 @@ def _give_back(record: dict[str, Any]) -> None:
 
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in (
-        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "fix_conflicts", "conflict", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
+        "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "fix_conflicts", "conflict", "auto_review", "review_status", "keep_conversation", "setup", "side", "project", "branch", "created", "created_by",
         "state", "pr", "pr_state", "rounds", "message", "restarts", "notes", "sandbox", "said", "server_wait", "egress",
         "allow", "runner", "pool", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
         "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1],

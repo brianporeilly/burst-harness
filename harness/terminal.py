@@ -137,6 +137,7 @@ def finish(ctx: HarnessContext, *, title: str, body: str, next_step: str | None 
                          "with them still open).")
     if hasattr(ctx, "docs_reminded") and (why := steering.docs_reminder(ctx, changed_files(ctx), RECORD_FILES)):
         raise ValueError(why)
+    leave_the_record(ctx)  # before the merge, which their changes could make conflict
     try:  # before the check, which then runs on the work as it would be merged
         base_branch.before_pr(ctx, title)
     except base_branch.BaseConflict as conflict:
@@ -207,6 +208,32 @@ def _answer(ctx: HarnessContext, url: str, body: str) -> str:
 
 
 RECORD_FILES = frozenset((project.PLAN, project.PROGRESS, project.DECISIONS, project.BACKLOG, project.FEEDBACK))
+
+
+def leave_the_record(ctx: HarnessContext) -> None:
+    """A side task's PR has none of the project's record files. Changed ones refuse the PR once (ValueError), so that
+    what matters in them can be said in its body; after that the harness puts them back itself."""
+    if not getattr(ctx, "side", False):
+        return
+    base = f"{ctx.cfg.remote}/{ctx.cfg.base_branch}"
+    since = git.run(ctx.target, "merge-base", base, "HEAD", check=False).strip() or base
+    changed = [name for name in changed_files(ctx) if name in RECORD_FILES]
+    if not changed:
+        return
+    if not ctx.side_refused:
+        ctx.side_refused = True
+        raise ValueError(f"No PR yet: this side task changed {', '.join(changed)}, which another task keeps. Put them "
+                         f"back as they were (`git checkout {since[:12]} -- FILE`, or remove one that is new). If "
+                         "something in those changes matters, say it in the PR's body. Then finish again; any still "
+                         "changed are put back for you.")
+    for name in changed:
+        there = git.run(ctx.target, "ls-tree", "--name-only", since, "--", name, check=False).strip()
+        if there:
+            git.run(ctx.target, "checkout", since, "--", name)
+        else:
+            git.run(ctx.target, "rm", "-q", "--cached", "--ignore-unmatch", "--", name)
+            ctx.target.run_shell(f"rm -f {name}")
+    print(f"Put back as they were, for the task that keeps them: {', '.join(changed)}.", flush=True)
 
 
 def changed_files(ctx: HarnessContext) -> list[str]:
