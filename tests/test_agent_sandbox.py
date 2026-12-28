@@ -122,8 +122,9 @@ def test_a_sandbox_not_ready_in_time_says_what_it_was_doing(monkeypatch):
 
     monkeypatch.setattr(agent_sandbox, "_kubectl", _Cluster(["pulling"]).kubectl)
     clock, sleep = _clock()
+    cfg = replace(HarnessConfig(), claim_ready_timeout=300, claim_pull_timeout=0)
     with pytest.raises(agent_sandbox.AgentSandboxError) as err:
-        agent_sandbox.wait_ready(replace(HarnessConfig(), claim_ready_timeout=300), "claim-1", clock=clock, sleep=sleep)
+        agent_sandbox.wait_ready(cfg, "claim-1", clock=clock, sleep=sleep)
     assert str(err.value).startswith("claim-1 was not ready after 5m00s: pulling its image ghcr.io/example/sandbox:1.2.0")
     assert "Nothing ran in it." in str(err.value)
 
@@ -131,6 +132,45 @@ def test_a_sandbox_not_ready_in_time_says_what_it_was_doing(monkeypatch):
     with pytest.raises(agent_sandbox.AgentSandboxError) as err:
         agent_sandbox.wait_ready(replace(HarnessConfig(), claim_ready_timeout=60), "claim-1", clock=clock, sleep=sleep)
     assert "its container can't start: ImagePullBackOff: pull access denied" in str(err.value)
+
+
+def _wait(monkeypatch, stages, **settings):
+    from dataclasses import replace
+
+    from harness import agent_sandbox
+    from harness.config import HarnessConfig
+
+    # The fake's pod is a stage ahead of its claim, so the first stage is given twice to be seen once.
+    monkeypatch.setattr(agent_sandbox, "_kubectl", _Cluster(["unassigned", stages[0], *stages]).kubectl)
+    clock, sleep = _clock()
+    return agent_sandbox.wait_ready(replace(HarnessConfig(), **settings), "claim-1", clock=clock, sleep=sleep)
+
+
+def test_time_spent_pulling_the_image_does_not_count_towards_the_wait(monkeypatch, capsys):
+    """A pull of 15m02s, then a start of its own: each look is 5 seconds."""
+    stages = ["scheduled"] * 5 + ["pulling"] * 181 + ["scheduled"] * 60 + ["ready"]
+    assert _wait(monkeypatch, stages) == "pod-abc"
+    out = capsys.readouterr().out
+    assert "(0s so far, at most 15m00s)" in out
+    assert "(30s so far, at most 45m00s): pulling its image" in out
+
+
+def test_a_pull_has_a_limit_and_so_does_what_comes_after_it(monkeypatch):
+    import pytest
+
+    from harness.agent_sandbox import AgentSandboxError
+
+    with pytest.raises(AgentSandboxError, match="not ready after 45m00s: pulling its image"):
+        _wait(monkeypatch, ["pulling"])
+    # Ten minutes pulling, and then 15 of something else.
+    with pytest.raises(AgentSandboxError, match="not ready after 25m00s: its pod pod-abc is pending"):
+        _wait(monkeypatch, ["pulling"] * 120 + ["scheduled"])
+    # Never past the longest wait, however much of it was the pull.
+    with pytest.raises(AgentSandboxError, match="not ready after 45m00s: its pod pod-abc is pending"):
+        _wait(monkeypatch, ["pulling"] * 480 + ["scheduled"])
+    # A pull that fails gets no extra time.
+    with pytest.raises(AgentSandboxError, match="not ready after 15m00s: its container can't start"):
+        _wait(monkeypatch, ["backoff"])
 
 
 def test_a_burst_with_no_sandbox_says_so_plainly(monkeypatch):

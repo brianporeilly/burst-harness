@@ -56,7 +56,9 @@ class FakeProcess:
         self.done.set()
 
     def wait(self):
-        self.done.wait(10)
+        # For good, if the test never ends it (the thread is a daemon): one that gave up would start the next queued
+        # task, in whichever test was running by then.
+        self.done.wait()
         return self.code
 
     def poll(self):

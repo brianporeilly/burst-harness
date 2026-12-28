@@ -1088,10 +1088,11 @@ Each run:
    `shutdownPolicy: Delete`) so a claim whose driver died is reaped by the
    controller rather than lingering with its PVC;
 2. waits for it to be Ready (at most `claim_ready_timeout`, 15 minutes by
-   default) and resolves its pod. While it waits it says what the sandbox is
+   default, not counting the time its node spends pulling the image; at most
+   `claim_pull_timeout`, 45 minutes, in all) and resolves its pod. While it waits it says what the sandbox is
    doing (not scheduled yet, pulling its image on a node, a container that
    can't start) when that changes, and every minute regardless. A node's first
-   pull of a new sandbox image, after a release, can take several minutes. If
+   pull of a new sandbox image, after a release, can take many minutes. If
    it gives up, the burst ends saying what the sandbox was doing then;
 3. checks the image provides the sandbox contract (see below);
 4. clones, branches or syncs, and runs the burst over `kubectl exec`;
