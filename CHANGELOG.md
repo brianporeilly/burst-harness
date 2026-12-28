@@ -5,6 +5,25 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.94.0 (2026-12-28)
+
+### Features
+
+- **sessions**: Claude-remote, Claude Code on a cluster used from the Claude app
+  ([#130](https://github.com/brianporeilly/burst-harness/pull/130),
+  [`c416851`](https://github.com/brianporeilly/burst-harness/commit/c4168515ab855f6d9e5f7d62b0b2b32acb5622ad))
+
+- **tasks**: Conflicts with the base branch are found and resolved while the task works
+  ([#131](https://github.com/brianporeilly/burst-harness/pull/131),
+  [`82085aa`](https://github.com/brianporeilly/burst-harness/commit/82085aa9b8e8d7e86258968e1a54e1b7c0240d68))
+
+### Testing
+
+- **orchestrator**: The limited token test doesn't depend on the order of tasks made in one second
+  ([#129](https://github.com/brianporeilly/burst-harness/pull/129),
+  [`328dc16`](https://github.com/brianporeilly/burst-harness/commit/328dc167272031b348351ed121cc2b8622d43768))
+
+
 ## v0.93.0 (2026-12-27)
 
 ### Features
