@@ -156,9 +156,14 @@ def notes(cfg: HarnessConfig, name: str, entries: tuple[str, ...] | list[str], t
             "PR. Do small changes, such as plans and docs, here. The gateway adds the token.", "",
             f"- Create: `curl -sS -H 'Content-Type: application/json' {base} -d '{{\"repo\": \"https://...\", "
             "\"prompt\": \"...\", \"slug\": \"short-name\"}'`. With no `repo` it is a question, answered without a checkout.",
-            f"- Look: `curl -sS {base}` lists the tasks you made, and `{base}/SLUG` is one of them with its output.",
-            f"- Continue: `POST {base}/SLUG/continue` with `{{\"message\": \"...\"}}`. Stop: `POST {base}/SLUG/cancel`.",
-            "- Create or continue a task when the user asked for that work. The task sees only its prompt and its repo, "
+            f"- Look: `curl -sS {base}` lists the tasks you may see (those you made, and, if your token allows it, others "
+            f"on its repos), and `{base}/SLUG` is one of them with its output.",
+            f"- Continue: `POST {base}/SLUG/continue` with `{{\"message\": \"...\"}}`. The message replaces what that "
+            f"burst would have done. Stop one you made: `POST {base}/SLUG/cancel`.",
+            f"- Leave a note: `POST {base}/SLUG/notes` with `{{\"text\": \"...\"}}`. It starts nothing, works while the "
+            "task runs, and its next burst gets it beside its own work. For steering a chain of work the user is "
+            "watching, prefer it to continuing.",
+            "- Create, continue or leave a note for a task when the user asked for that. The task sees only its prompt and its repo, "
             "so put in the prompt what it needs to know."]
     return "\n".join(lines) + "\n"
 

@@ -1654,6 +1654,18 @@ curl -X POST http://127.0.0.1:8700/api/tasks -H 'X-Orchestrator: 1' -H 'Content-
   "On another model" field) makes that the task's model from this burst on,
   its provider and engine as they were, for example a Claude Code task moved
   from Opus to Sonnet. The burst's row says so, and a clone takes the new model.
+- **Notes.** To steer a task without starting or stopping anything, leave it a
+  note: the box on its page, a reply in its Slack thread while it runs, or `POST
+  /api/tasks/SLUG/notes` with `{"text": ...}` (up to 4,000 characters, 20
+  waiting). It can be left at any time. The next burst is given the notes that
+  wait (`harness run SLUG --note ...`), whether you continue the task or its next
+  round starts by itself. Unlike a message to Continue, which replaces what the
+  burst would have done, a note comes beside it. The agent is told to act on it,
+  or write it in the task's record for later, and to say which it did. A review,
+  or a burst for a conflict alone, leaves notes for the one after. A burst that
+  fails or is stopped gives its notes back, so the next one has them too. Until a
+  burst has been given a note, you can remove it (`DELETE
+  /api/tasks/SLUG/notes/ID`).
 - **Rounds.** While a task is idle, the orchestrator asks GitHub about its PR
   (when its page is open, at most once a minute, and every five minutes in the
   background). Once the PR is merged the task is `merged`, and Continue starts
@@ -1796,10 +1808,14 @@ curl -H "Authorization: Bearer orch_..." -H 'Content-Type: application/json' \
   itself. Tick **Limited** in the form, or send `{"name": ..., "limited": true,
   "repos": ["you/proj"], "max_tasks": 1, "git_credential": "PROJ_A_TOKEN"}`.
   - It can create tasks on those repos (none: questions only), and read,
-    continue and cancel the tasks it created. It can't see any other task, or
-    remove, clone, review or replay one, or let a host through.
-  - `max_tasks` (default 1) of its tasks run at once, within `--task-limit`. The
-    rest wait in the queue.
+    continue, leave notes for and cancel the tasks it created. It can't see any
+    other task, or remove, clone, review or replay one, or let a host through.
+  - With `"repo_tasks": true` (the form's last box) it can also read, continue
+    and leave notes for the tasks others made on those repos, but not stop them
+    or change their model. A task it continues runs with that task's own network
+    and credentials, which may be wider than the token could ask for itself.
+  - `max_tasks` (default 1) of its tasks, and those it continued, run at once,
+    within `--task-limit`. The rest wait in the queue.
   - On a task it creates, it can't set the network (`egress`, `allow`), the
     credentials, `base_url`, `mcp` or `runner`. The orchestrator's own apply.
   - Its questions get no forge's token.
@@ -1859,7 +1875,8 @@ In the task's thread you get each burst's start and how it ended:
 
 Reply in the thread to continue the task. In a channel, mention the bot in the
 thread; in a direct message, just reply. `status`, `cancel` and `continue`
-(another burst, with no reply) also work there.
+(another burst, with no reply) also work there. While the task runs or is
+queued, a reply is a note for its next burst.
 
 A job in act mode that posts to a channel (`slack:CHANNEL`) has its plans
 posted there too, each item with Approve and Reject, and buttons for all that

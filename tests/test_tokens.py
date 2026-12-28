@@ -127,7 +127,8 @@ def test_a_limited_token_sees_and_changes_only_its_own_tasks(tmp_path):
     assert {t["slug"] for t in page.get("/api/tasks").json()["tasks"]} == {"mine", "page"}
     assert api.get("/api/tasks/mine").status_code == 200
     # Another's task and one that isn't there look the same.
-    for method, path in [("GET", ""), ("GET", "/refusals"), ("POST", "/continue"), ("POST", "/cancel")]:
+    for method, path in [("GET", ""), ("GET", "/refusals"), ("POST", "/continue"), ("POST", "/notes"),
+                         ("POST", "/cancel")]:
         for slug in ("page", "none"):
             got = api.request(method, f"/api/tasks/{slug}{path}", json={} if method == "POST" else None)
             assert (got.status_code, got.json()["error"]) == (404, f"No task named '{slug}' made with this token."), path
@@ -142,7 +143,7 @@ def test_a_limited_token_reaches_no_other_route_even_for_its_own_task(tmp_path):
     api.post("/api/tasks", json={"repo": "me/proj", "prompt": "x", "slug": "mine"})
     reached = {("GET", "/api/tasks"), ("POST", "/api/tasks"), ("GET", "/version"), ("GET", "/api/tasks/{slug}"),
                ("GET", "/api/tasks/{slug}/refusals"), ("POST", "/api/tasks/{slug}/continue"),
-               ("POST", "/api/tasks/{slug}/cancel")}
+               ("POST", "/api/tasks/{slug}/notes"), ("POST", "/api/tasks/{slug}/cancel")}
     tried = 0
     for route in page.app.routes:  # every route there is, so one added later is tried too
         for method in getattr(route, "methods", None) or ():

@@ -594,11 +594,23 @@ def _fall_back(ctx: HarnessContext) -> None:
     print(f"! The model server at {url} can't be reached: this burst falls back to {cfg.fallback_to}.", flush=True)
 
 
+NOTES = """The person left these notes for this task while it ran or waited, oldest first:
+<notes>
+{notes}
+</notes>
+They are not all of the work: carry on with the rest of it too. Where a note changes what you would do now, the note \
+comes first. What doesn't belong in this burst goes in the task's record, for a later one (BACKLOG.md in a project, \
+otherwise the task document): you are given a note once. A burst that was cut short may have acted on one already, so \
+check. When you finish or pause, say for each note what you did with it, and answer any that is a question."""
+
+
 def _drive(ctx: HarnessContext, prompt: str, *, resume: bool) -> str | None:
     """Run one headless burst with the configured engine. Returns the usage report."""
     if ctx.cfg.engine != "codex":
         agents.lead_for(ctx, None if resume else prompt)
     _fall_back(ctx)
+    if ctx.notes:
+        prompt = f"{prompt}\n\n{NOTES.format(notes=chr(10).join(f'- {note.strip()}' for note in ctx.notes))}"
     if ctx.base_note:
         prompt = f"{prompt}\n\n{ctx.base_note}"
     if note := repo_commands.setup(ctx):
@@ -828,6 +840,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     Idempotent, so a CronJob or a button can fire the same command every time.
     """
     def body(ctx: HarnessContext) -> str | None:
+        ctx.notes = tuple(note for note in getattr(args, "note", None) or () if note.strip())
         if _branch_exists(ctx):
             print(f"{ctx.branch} exists; resuming.")
             return _resume(ctx, args.message, setup=args.setup, task=args.task or "",
@@ -1420,6 +1433,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("slug")
     run.add_argument("--task", help="What to do. Needed only when the task has not started yet.")
     run.add_argument("--message", help="Instruction for this burst, when resuming, or for a next round.")
+    run.add_argument("--note", action="append", metavar="TEXT",
+                     help="Something to take into account besides the work this burst would do anyway, which "
+                          "--message replaces. Can be given more than once.")
     run.add_argument("--branch", help="The branch to work on (default: the branch prefix and the slug). A new one, "
                                       "when the task's document is already in the base branch, is a next round: "
                                       "it carries on from the document, after earlier work was merged.")

@@ -496,10 +496,11 @@ def _copy(source: Path, destination: Path) -> Path:
     return destination
 
 
-def _tail(path: Path) -> str:
+def _tail(path: Path, start: int = 0) -> str:
+    """The end of a file, from byte `start` at the earliest."""
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
-        handle.seek(max(0, size - OUTPUT_TAIL))
+        handle.seek(max(start, size - OUTPUT_TAIL))
         text = handle.read().decode(errors="replace")
-    return ("…(earlier output cut)\n" if size > OUTPUT_TAIL else "") + text
+    return ("…(earlier output cut)\n" if size - start > OUTPUT_TAIL else "") + text
