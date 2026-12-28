@@ -63,7 +63,7 @@ OWN_ONLY = re.compile(r"/api/tasks/[a-z0-9-]+/cancel")
 FIELDS = frozenset((
     "repo", "prompt", "slug", "base_branch", "engine", "provider", "model", "profile", "effort", "thinking",
     "max_tokens", "context_window", "delegate_to", "pool", "draft", "auto_continue", "auto_review", "fix_conflicts",
-    "keep_conversation", "setup", "notify"))
+    "keep_conversation", "setup", "side", "notify"))
 
 
 class TokenError(ValueError):

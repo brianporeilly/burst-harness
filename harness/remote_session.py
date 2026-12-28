@@ -156,6 +156,8 @@ def notes(cfg: HarnessConfig, name: str, entries: tuple[str, ...] | list[str], t
             "PR. Do small changes, such as plans and docs, here. The gateway adds the token.", "",
             f"- Create: `curl -sS -H 'Content-Type: application/json' {base} -d '{{\"repo\": \"https://...\", "
             "\"prompt\": \"...\", \"slug\": \"short-name\"}'`. With no `repo` it is a question, answered without a checkout.",
+            "- For a fix or a small change in a repo whose PLAN.md another task is working through, add `\"side\": true`: "
+            "its PR then leaves the plan's files alone, so the two don't conflict there.",
             f"- Look: `curl -sS {base}` lists the tasks you may see (those you made, and, if your token allows it, others "
             f"on its repos), and `{base}/SLUG` is one of them with its output.",
             f"- Continue: `POST {base}/SLUG/continue` with `{{\"message\": \"...\"}}`. The message replaces what that "

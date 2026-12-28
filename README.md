@@ -523,7 +523,14 @@ answer.
   top of the foundation. It writes no product code, and finishing is refused
   until the plan check passes. Merging its PR approves the plan; the
   orchestrator passes `--setup` until then, and the next round starts M0.
-- **`docs/tasks/<slug>.md`** — committed, for a repo without a plan. Goal,
+  **A side task** (`run --side`, or "A side task" in the orchestrator's form, `"side": true` in its API) is for a
+  fix or a small change while another task works through the plan. It keeps a
+  task document of its own and is told to leave the record files (those four and
+  `FEEDBACK.md`) alone, so its PR doesn't conflict with the other task's there.
+  If it changed one anyway, `finish_with_pr` is refused once, so what matters can
+  go in the PR's body. After that the harness puts the files back itself. In a
+  repo without a plan it is a task like any other.
+- **`docs/tasks/<slug>.md`** — committed, for a repo without a plan, or a side task. Goal,
   constraints, done, decisions, open questions, next step. `record_progress`
   and `record_decision` add to Done and Decisions without rewriting them, and a
   pause adds its summary to Done (it used to replace it). **Size-capped**: an oversized write is rejected, not

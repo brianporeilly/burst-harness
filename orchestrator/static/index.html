@@ -210,6 +210,7 @@
         <select name="auto_review_by"></select>
         and fix what the reviewer asks, up to <input type="number" name="auto_review_cycles" min="1" max="10" value="3" style="width:4em"> times</label>
       <label class="inline"><input type="checkbox" name="setup"> Set up this repo as a project: turn its foundation document (or this prompt) into a plan with milestones, for a PR to review first</label>
+      <label class="inline"><input type="checkbox" name="side"> A side task: another task works through this repo's plan, so leave PLAN.md, PROGRESS.md and the rest of its record alone</label>
       <label class="inline"><input type="checkbox" name="keep_conversation"> Carry each burst's conversation into the next (otherwise each starts fresh from the task document and git)</label>
       <label class="inline" id="task-notify" hidden><input type="checkbox" name="notify"> Tell me in Slack when a burst ends (a PR, a question for you, a failure), and continue it from there</label>
       <p class="muted">With no repository, the task is a question (a summary, some research): it runs in a fresh
@@ -1372,6 +1373,7 @@ async function renderTask() {
       el("span", { class: "muted" }, ` ${asking ? "a question" : `${t.repo} · ${t.branch}${t.base_branch ? ` from ${t.base_branch}` : ""}`} · ${modelLabel(t)}`
         + ((t.uses || t).base_url ? ` at ${(t.uses || t).base_url}` : "") + (t.created_by ? ` · by ${t.created_by}` : ""))),
     projectLine(t),
+    t.side ? el("p", { class: "muted" }, "A side task: its PRs leave the project's plan and progress files alone.") : null,
     t.state === "merged" ? el("p", { class: "muted" }, `The PR is merged. Continuing starts round ${rounds.length + 1}: `
       + `a fresh branch from ${t.base_branch}, carrying on from ${t.project ? "the project's next milestone" : "the task document"}, and a PR of its own.`) : null,
     rounds.length > 1 ? el("div", {}, el("h3", {}, "Rounds"), el("table", {}, rounds.map((r, i) => el("tr", {},
@@ -1489,7 +1491,7 @@ function fillTaskForm(spec) {
   if (spec.allow && spec.allow.length) set("allow", spec.allow.join(", "));
   if (spec.runner) set("runner", spec.runner);
   if (spec.pool) set("pool", spec.pool);
-  for (const name of ["draft", "auto_continue", "fix_conflicts", "keep_conversation", "setup", "notify"])
+  for (const name of ["draft", "auto_continue", "fix_conflicts", "keep_conversation", "setup", "side", "notify"])
     if (taskForm[name]) taskForm[name].checked = !!spec[name];
   taskForm.auto_review.checked = !!spec.auto_review;
   reviewerChoice(taskForm.auto_review_by, spec.auto_review || LOOP_REVIEWER);
@@ -1715,6 +1717,7 @@ taskForm.onsubmit = async (event) => {
   delete data.auto_review_cycles;
   data.keep_conversation = taskForm.keep_conversation.checked;
   data.setup = taskForm.setup.checked;
+  data.side = taskForm.side.checked;
   data.notify = !document.getElementById("task-notify").hidden && taskForm.notify.checked;
   // Only Anthropic takes effort and thinking as settings; elsewhere they are in the JSON already.
   if (taskProvider !== "anthropic") {
