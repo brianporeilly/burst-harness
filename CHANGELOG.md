@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.95.0 (2026-12-28)
+
+### Features
+
+- **tasks**: Notes for a task's next burst, and limited tokens that can steer a repo's tasks
+  ([#132](https://github.com/brianporeilly/burst-harness/pull/132),
+  [`2a98687`](https://github.com/brianporeilly/burst-harness/commit/2a9868712b9c9675e555cd7ed90e7cda4da487ec))
+
+
 ## v0.94.0 (2026-12-28)
 
 ### Features
