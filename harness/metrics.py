@@ -53,10 +53,14 @@ METRICS_SCHEMA = 1
 # input). Cache writes bill at ~1.25x input.
 PRICES = {
     "claude-opus-5": (5.0, 25.0),
-    "claude-opus-5-5": (4.0, 20.0),
+    "claude-opus-5-5": (4.0, 20.0, 0.2),
+    "claude-opus-5-6": (4.0, 20.0, 0.2),
     "claude-sonnet-5": (2.0, 10.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.1),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.1),
     "claude-haiku-4-5": (1.0, 5.0),
-    "claude-fable-5-1": (10.0, 50.0),
+    "claude-fable-5-1": (10.0, 50.0, 0.25),
+    "claude-fable-5-2": (8.0, 40.0, 0.2),
     # Gemini's paid tier.
     "gemini-4-hydrogen": (1.5, 7.5, 0.075),
     "gemini-4-neon": (3.0, 15.0, 0.15),

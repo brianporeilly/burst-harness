@@ -136,7 +136,7 @@ class HarnessConfig:
     # Whether the model takes images, for the view_image tool (images.py): "yes", "no", or "auto" (Anthropic's
     # models do; a llama-server is asked, and does with a vision projector loaded; other providers are taken not to).
     vision: str = "auto"
-    model_id: str = "claude-opus-5-5"
+    model_id: str = "claude-opus-5-6"
     max_tokens: int = 32000
     effort: str = "high"
     thinking: bool = True

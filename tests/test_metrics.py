@@ -86,6 +86,22 @@ def test_gemini_cost_counts_its_cached_input_at_its_own_price():
     assert metrics.cost(usage, "gemini-other", "gemini") is None
 
 
+def test_claude_cost_reads_the_cache_at_the_models_own_price():
+    # 1M in at the input price, 100k out, 1M read from the cache: 5% of the input price on Opus and Sonnet 5.5 and
+    # 5.6, 2.5% on Fable 5.1 and 5.2, and a tenth on those before.
+    usage = {"inputTokens": 1_000_000, "outputTokens": 100_000, "cacheReadInputTokens": 1_000_000}
+    for model, dollars in {"claude-opus-5-6": 4 + 2 + 0.2, "claude-opus-5-5": 4 + 2 + 0.2, "claude-opus-5": 5 + 2.5 + 0.5,
+                           "claude-sonnet-5-6": 2 + 1 + 0.1, "claude-sonnet-5-5": 2 + 1 + 0.1,
+                           "claude-fable-5-2": 8 + 4 + 0.2, "claude-fable-5-1": 10 + 5 + 0.25}.items():
+        assert metrics.cost(usage, model, "anthropic") == pytest.approx(dollars), model
+
+
+def test_the_default_model_has_a_known_price():
+    from harness.config import HarnessConfig
+
+    assert HarnessConfig().model_id == "claude-opus-5-6" and HarnessConfig().model_id in metrics.PRICES
+
+
 def test_cost_and_sums():
     usage = {"inputTokens": 1_000_000, "outputTokens": 100_000, "cacheReadInputTokens": 0}
     assert metrics.cost(usage, "claude-sonnet-5", "anthropic") == 2.0 + 1.0

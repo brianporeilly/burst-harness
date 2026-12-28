@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from harness.config import HarnessConfig
+
 PAGE = Path(__file__).resolve().parent.parent / "orchestrator" / "static" / "index.html"
 
 
@@ -112,7 +114,7 @@ def test_model_fields_are_suggested_from_the_provider_and_still_typed():
     for field in ("taskForm.model", "profileForm.model_id", "switchTo",
                   'document.getElementById("fallback-model")'):
         assert f"suggestModels({field}" in text, field
-    assert '"claude-sonnet-5-5", "claude-haiku-5-5"]' not in text
+    assert '"claude-sonnet-5-6", "claude-haiku-5-5"]' not in text
 
 
 def test_every_reviewer_choice_offers_the_profiles_and_the_loop_says_its_own():
@@ -126,6 +128,16 @@ def test_every_reviewer_choice_offers_the_profiles_and_the_loop_says_its_own():
     toggle = text[text.index("function reviewLoopToggle(t)"):text.index("// Where a task's review loop stands.")]
     assert "reviewerChoice(" in toggle and "on.max_cycles" in toggle and "Opus" not in toggle
     assert "Review each PR (Opus" not in text
+
+
+def test_claude_code_reviews_with_opus_sonnet_or_fable_and_the_loop_starts_on_opus():
+    text = PAGE.read_text()
+    reviewers = text[text.index("const REVIEWERS = "):text.index("const reviewable = ")]
+    for model, label in (("claude-opus-5-6", "Opus 5.6"), ("claude-sonnet-5-6", "Sonnet 5.6"),
+                         ("claude-fable-5-2", "Fable 5.2")):
+        assert f'["{model}", "Claude Code: {label}"]' in reviewers
+    assert 'const LOOP_REVIEWER = { model: "claude-opus-5-6" };' in text
+    assert f'"default ({HarnessConfig().model_id})"' in text  # what the task form says is used is what is used
 
 
 def test_a_new_task_can_be_led_by_a_profile():
