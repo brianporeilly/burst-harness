@@ -249,3 +249,17 @@ def test_a_cancelled_task_or_one_with_no_one_listed_is_not_told(tmp_path, harnes
     bot.burst("ended", {"slug": "a", "repo": None, "notify": True, "state": "failed", "exit": 1})
     bot.tell(*bot.notices.get())  # no one listed: nothing posted
     assert bot.web.posts == []
+
+
+def test_a_reply_while_it_runs_is_a_note_for_its_next_burst(bot, harness):  # noqa: F811
+    bot.handle(_mention("me/proj fix it"))
+    slug = bot.tasks.tasks()[0]["slug"]
+    bot.handle(_mention("Keep it short.", ts="100.2", thread="100.1"))
+    assert "Noted, for its next burst." in bot.web.texts()
+    (note,) = bot.tasks.task(slug)["notes"]
+    assert (note["text"], note["by"]) == ("Keep it short.", f"slack:{ALLOWED}") and len(harness.started) == 1
+    harness.started[0][1].finish(0, state="paused", said={"next_step": "More"})
+    _settled(bot.tasks, slug, "paused")
+    _flush(bot, lambda texts: "1 note will go to its next burst." in texts[-1])
+    bot.handle(_mention("continue", ts="100.3", thread="100.1"))
+    assert harness.argv()[-1] == "--note=Keep it short."

@@ -50,7 +50,7 @@ from .task_settings import TaskSettings, TaskSettingsError
 from .settings import CredentialStore, SettingsError
 from .slack import SlackBot
 from .tasks import TaskRunner, TasksError
-from .tokens import TokenError, TokenStore, limited_task, limits_from, reaches, user_of
+from .tokens import OWN_ONLY, TokenError, TokenStore, limited_task, limits_from, reaches, user_of
 from .version import about
 
 STATIC = Path(__file__).parent / "static"
@@ -101,11 +101,16 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
             if request.state.limited:
                 may, slug = reaches(request.method, request.scope["path"])
                 if not may:
-                    return JSONResponse({"error": "This token is limited: it can create tasks, and read, continue "
-                                         "and cancel its own."}, status_code=403)
-                if slug and (tasks is None or not await run_in_threadpool(tasks.made_with, slug, record["id"])):
+                    return JSONResponse({"error": "This token is limited: it can create tasks, and read, continue, "
+                                         "leave notes for and cancel its own."}, status_code=403)
+                access = await run_in_threadpool(tasks.access, slug, record) if slug and tasks is not None else ""
+                if slug and not access:
                     # The same for another's task as for none, so it can't find out which there are.
                     return JSONResponse({"error": f"No task named {slug!r} made with this token."}, status_code=404)
+                if access == "repo" and OWN_ONLY.fullmatch(request.scope["path"]):
+                    return JSONResponse({"error": f"{slug} was not made with this token, which can stop only its own "
+                                         "tasks."}, status_code=403)
+                request.state.own = access == "own"
             return await call_next(request)
         if local_browser and (request.client is None or request.client.host not in LOOPBACK):
             return JSONResponse({"error": "From another machine, use an API token (Authorization: Bearer ...)."},
@@ -268,7 +273,7 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
         if tasks is None:
             return {"on": False, "tasks": []}
         limited = request.state.limited
-        return {"on": True, "limit": tasks.limit, "tasks": tasks.tasks(made_with=limited["id"] if limited else "")}
+        return {"on": True, "limit": tasks.limit, "tasks": tasks.tasks(token=limited)}
 
     @app.post("/api/tasks", status_code=202)
     async def create_task(request: Request) -> dict[str, Any]:
@@ -314,8 +319,22 @@ def create_app(backend: Backend, jobs: JobRunner | None = None, *, tasks: TaskRu
     @app.post("/api/tasks/{slug}/continue", status_code=202)
     async def continue_task(slug: str, request: Request) -> dict[str, Any]:
         raw = await body(request) if await request.body() else {}
-        return await run_in_threadpool(lambda: task_runner().resume(slug, str(raw.get("message") or ""),
-                                                                    model=str(raw.get("model") or "")))
+        limited, model = request.state.limited, str(raw.get("model") or "")
+        if limited and model.strip() and not request.state.own:
+            raise TokenError(f"{slug} was not made with this token, which can't change its model.")
+        return await run_in_threadpool(lambda: task_runner().resume(slug, str(raw.get("message") or ""), model=model,
+                                                                    token=limited))
+
+    @app.post("/api/tasks/{slug}/notes", status_code=201)
+    async def add_note(slug: str, request: Request) -> dict[str, Any]:
+        """{"text": ...}: something for the task's next burst to take into account. It starts nothing."""
+        raw = await body(request)
+        return await run_in_threadpool(lambda: task_runner().add_note(slug, str(raw.get("text") or ""),
+                                                                      user=request.state.user))
+
+    @app.delete("/api/tasks/{slug}/notes/{ident}")
+    def remove_note(slug: str, ident: str) -> dict[str, Any]:
+        return task_runner().remove_note(slug, ident)
 
     @app.post("/api/tasks/{slug}/review", status_code=202)
     async def review_task(slug: str, request: Request) -> dict[str, Any]:

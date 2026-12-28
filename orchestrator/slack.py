@@ -25,7 +25,8 @@ conversation):
     cancel                   stop it
     continue                 another burst, from where it stopped
     anything else            the reply to continue it with (its questions, a
-                             pause's next step), or a question's follow-up
+                             pause's next step), or a question's follow-up;
+                             while it runs or is queued, a note for its next burst
 
 The task's bursts are reported in the thread: each start, then how it ended (a
 PR, a pause and its questions, a question, a failure and the end of its
@@ -71,7 +72,7 @@ TAIL_LINES = 15
 ANSWER_CHARS = 39_000  # chat.postMessage truncates text at 40,000 characters
 USAGE = """Give me a repo and what to do: `owner/repo fix the flaky test in test_api.py` (or the repo's https URL).
 I work on it as a task until there is a PR, and say how it goes in this thread. In the thread: `status`, \
-`cancel`, `continue`, or anything else as the reply to continue it with.
+`cancel`, `continue`, or anything else as the reply to continue it with (while it runs: a note for its next burst).
 Anything without a repo first is a question: I answer it in the thread, and a reply there follows up.
 `status` on its own lists the latest tasks."""
 ENDED = {
@@ -223,7 +224,7 @@ class SlackBot:
             return
         try:
             if thread and (slug := self.tasks.in_thread(channel, thread)):
-                self.in_task(slug, text, channel, thread)
+                self.in_task(slug, text, channel, thread, user)
             else:
                 self.command(text, user, channel, answer_in)
         except TasksError as err:
@@ -252,7 +253,7 @@ class SlackBot:
             self.tasks.create({"repo": url, "prompt": prompt, "slug": slug}, user=f"slack:{user}",
                               slack={"channel": channel, "thread": thread})
 
-    def in_task(self, slug: str, text: str, channel: str, thread: str) -> None:
+    def in_task(self, slug: str, text: str, channel: str, thread: str, user: str = "") -> None:
         word = text.strip().lower().rstrip(".!")
         if word == "status":
             self.say(channel, thread, _line(self.tasks.task(slug)))
@@ -262,6 +263,9 @@ class SlackBot:
         elif word in ("continue", "go on", "retry"):
             self.tasks.resume(slug)
             self.say(channel, thread, "Continuing from where it stopped.")
+        elif (now := self.tasks.task(slug)).get("repo") and now["state"] in ("queued", "running"):
+            self.tasks.add_note(slug, text, user=f"slack:{user}")
+            self.say(channel, thread, "Noted, for its next burst.")
         else:
             self.tasks.resume(slug, text)
             self.say(channel, thread, "Continuing, with your reply.")
@@ -352,6 +356,8 @@ class SlackBot:
         parts += _project_lines(record)
         if state not in ENDED:  # a failure: the end of what it printed
             parts.append("```" + escape(self._tail(str(record["slug"]))) + "```")
+        if waiting := len(record.get("notes") or []):
+            parts.append(f"{waiting} note{'s' if waiting > 1 else ''} will go to its next burst.")
         if state in ("paused", "waiting"):
             parts.append("Reply here to continue it.")
         elif state not in ("pr", "cancelled"):

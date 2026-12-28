@@ -920,3 +920,14 @@ def test_continuing_on_another_model_is_the_tasks_model_from_then_on(tmp_path, h
     record = runner.task("t")
     assert record["model"] == "claude-sonnet-5-5" and "model" not in record["bursts"][-1]
     assert runner.clone_spec("t")["model"] == "claude-sonnet-5-5"  # a clone is like it is now
+
+
+def test_a_burst_that_says_nothing_of_how_it_ended_failed_whatever_the_last_one_said(tmp_path, harness):
+    runner = _runner(tmp_path)
+    runner.create({"repo": "me/proj", "prompt": "x", "slug": "t"})
+    harness.started[0][1].finish(0, state="pr", pr=PR1)
+    _settled(runner, "t", "pr")
+    runner.resume("t", "And g.")
+    harness.started[1][1].finish(137)  # killed: its output has only the first burst's result
+    found = _settled(runner, "t", "failed")
+    assert found["bursts"][1]["state"] == "failed" and found["attention"]["why"] == "failed" and found["pr"] == PR1

@@ -42,6 +42,11 @@ round is a fresh branch from the base (the first round's branch, with -2, -3... 
 its own; its first burst carries on from the task document, which came to the base with the merge
 (harness `run --branch`). The task keeps its earlier rounds' branches and PRs (`rounds`).
 
+A note (`notes`) is something said to a task without starting anything: left at any time, also while a burst runs,
+and given to its next burst beside that burst's own work (harness `run --note`), whoever or whatever starts it. A
+review and a burst for a conflict alone (below) leave the notes for the one after. A burst that failed or was cut
+short gives its notes back, so the next one has them too.
+
 A task can opt in to carrying on by itself (`auto_continue`): when a look finds the PR of a round that
 ended in a PR merged, the next round is started then, as if Continue had been pressed with no message.
 A round that ends any other way (paused, waiting on a question, abandoned, failed) stops there, so the
@@ -144,6 +149,8 @@ IDLE = ("pr", "pushed_no_pr", "push_failed", "paused", "abandoned", "waiting", "
 # How old a look at an idle task's PR may be when its page is read, and between looks in the background (s).
 PR_FRESH = 60
 PR_CHECK = 300
+# A task's waiting notes: how many, and how long each may be.
+NOTES, NOTE_CHARS = 20, 4000
 
 
 class TasksError(ValueError):
@@ -157,6 +164,11 @@ def repo_url(text: str) -> str:
     if URL_REPO.fullmatch(text) and ".." not in text:
         return text
     raise TasksError(f"{text!r} is not a repo: give owner/repo (GitHub) or its https URL (GitHub, or a forge).")
+
+
+def same_repo(url: str) -> str:
+    """A repo's URL as two spellings of it are compared: forges ignore case, and .git is optional."""
+    return url.lower().removesuffix(".git")
 
 
 def slug_for(prompt: str) -> str:
@@ -240,17 +252,18 @@ class TaskRunner:
 
     # --- what the API does ---
 
-    def tasks(self, *, made_with: str = "") -> list[dict[str, Any]]:
-        """Every task, or those a limited token made (its id)."""
+    def tasks(self, *, token: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Every task, or those a limited token (its record) sees."""
         return [_summary(r) | {"wait": self._waiting_for(r)} for r in self._records()
-                if not made_with or _token(r).get("id") == made_with]
+                if token is None or _access(r, token)]
 
-    def made_with(self, slug: str, token: str) -> bool:
-        """Whether a limited token (its id) made this task."""
+    def access(self, slug: str, token: dict[str, Any]) -> str:
+        """What this task is to a limited token (its record): "own", which it made; "repo", another's on one of its
+        repos, for a token with `repo_tasks`; or "", none it may know of."""
         try:
-            return _token(self._read(slug)).get("id") == token
+            return _access(self._read(slug), token)
         except TasksError:
-            return False
+            return ""
 
     def _waiting_for(self, record: dict[str, Any]) -> str:
         """What a queued task is waiting for, or "": a model server (server_wait), or a slot while `limit` tasks
@@ -261,7 +274,7 @@ class TaskRunner:
             return f"its model server: {record['server_wait']}"
         running = sorted(self.running)
         if mine := self._token_full(record):
-            return (f"its token: {_token(record)['name']} runs {_token(record)['max_tasks']} at a time, and "
+            return (f"its token: {_counted(record)['name']} runs {_counted(record)['max_tasks']} at a time, and "
                     f"{', '.join(mine)} {'is' if len(mine) == 1 else 'are'} running")
         if len(running) >= self.limit:
             return (f"a task slot: {self.limit} at a time (ORCHESTRATOR_TASK_LIMIT), and "
@@ -269,14 +282,14 @@ class TaskRunner:
         return ""
 
     def _token_full(self, record: dict[str, Any]) -> list[str]:
-        """The running tasks of the limited token that made this one, when they are as many as it may run."""
-        token = _token(record)
+        """The running tasks of the limited token this one counts for, when they are as many as it may run."""
+        token = _counted(record)
         if not token:
             return []
         mine = []
         for slug in sorted(self.running):
             with contextlib.suppress(TasksError):
-                if _token(self._read(slug)).get("id") == token["id"]:
+                if _counted(self._read(slug)).get("id") == token["id"]:
                     mine.append(slug)
         return mine if len(mine) >= token["max_tasks"] else []
 
@@ -371,8 +384,7 @@ class TaskRunner:
             "state": "queued", "queued": time.time_ns(), "pr": None, "message": None, "restarts": 0, "bursts": [],
             "sandbox": None, "said": None, "slack": slack,
             # The limited token that made it: the only tasks that token sees, and how many of them run at once.
-            "token": {"id": token["id"], "name": token["name"], "max_tasks": token["limits"]["max_tasks"]}
-            if token else None,
+            "token": _for_token(token),
             # Told in Slack when a burst ends: a task from Slack is told in its own thread anyway.
             "notify": bool(raw.get("notify")) and slack is None, "dm": [],
         }
@@ -655,12 +667,14 @@ class TaskRunner:
         record.pop("review", None), record.pop("review_by", None)
 
     def resume(self, slug: str, message: str = "", *, merged: bool = False, model: str = "",
-               fixing: bool = False, conflict: bool = False) -> dict[str, Any]:
+               fixing: bool = False, conflict: bool = False,
+               token: dict[str, Any] | None = None) -> dict[str, Any]:
         """Queue another burst: with the user's reply, or to carry on from where it stopped. Once the task's
         PR is merged, the burst starts the task's next round. `merged`: started by auto_continue, not a person.
         `model`: the task's model from this burst on (its provider and engine stay), "" to keep its own.
         `fixing`: started by the review loop, for what the reviewer asked; a person continuing starts its count
-        again. `conflict`: started by fix_conflicts, for the open PR's conflict alone; likewise."""
+        again. `conflict`: started by fix_conflicts, for the open PR's conflict alone; likewise. `token`: the limited
+        token it is continued with, which its bursts then count for (max_tasks)."""
         model = model.strip()
         if model:
             try:
@@ -690,6 +704,8 @@ class TaskRunner:
                 record["conflict_fixes"] = int(record.get("conflict_fixes") or 0) + 1
             elif not fixing:
                 record["conflict_fixes"] = 0
+            if not fixing and not conflict:
+                record["continued_with"] = _for_token(token)
             if not fixing and not conflict and record.get("auto_review"):
                 record["review_status"] = {**(record.get("review_status") or {}), "cycles": 0, "stopped": None}
             record.update(state="queued", queued=time.time_ns(), message=message.strip() or None, restarts=0,
@@ -802,6 +818,35 @@ class TaskRunner:
             if not record.get("repo"):
                 raise TasksError(f"{slug} is a question: it has no PR to conflict with anything.")
             record["fix_conflicts"] = bool(on)
+            self._write(record)
+        return _summary(record)
+
+    def add_note(self, slug: str, text: str, *, user: str = "") -> dict[str, Any]:
+        """Leave a note for the task's next burst. It starts nothing."""
+        text = text.strip()
+        if not text:
+            raise TasksError("Say something in the note.")
+        if len(text) > NOTE_CHARS:
+            raise TasksError(f"A note is at most {NOTE_CHARS} characters. Put more in a file in the repo, and name it.")
+        with self.lock:
+            record = self._read(slug)
+            if not record.get("repo"):
+                raise TasksError(f"{slug} is a question: continue it with a follow-up instead.")
+            waiting = record.get("notes") or []
+            if len(waiting) >= NOTES:
+                raise TasksError(f"{slug} has {NOTES} notes waiting already: remove one, or continue it.")
+            record["notes"] = [*waiting, {"id": secrets.token_hex(4), "text": text, "by": user, "at": _now()}]
+            self._write(record)
+        return _summary(record)
+
+    def remove_note(self, slug: str, ident: str) -> dict[str, Any]:
+        """Take back a note no burst was given yet."""
+        with self.lock:
+            record = self._read(slug)
+            kept = [note for note in record.get("notes") or [] if note["id"] != ident]
+            if len(kept) == len(record.get("notes") or []):
+                raise TasksError(f"No such note is waiting on {slug}: a burst may have been given it.")
+            record["notes"] = kept
             self._write(record)
         return _summary(record)
 
@@ -959,6 +1004,7 @@ class TaskRunner:
                     continue
                 if record.get("bursts"):
                     record["bursts"][-1].update(ended=_now(), state="interrupted")
+                    _give_back(record)
                 if record.get("review") and (record.get("cancelling") or record.get("restarts", 0) >= RESTARTS):
                     record["cancelling"] = False
                     self._reviewed(record)
@@ -1079,7 +1125,7 @@ class TaskRunner:
             argv += ["--message", record["message"]]
         if record.get("by_conflict"):
             argv += ["--fix-conflict"]
-        return argv
+        return argv + [f"--note={note['text']}" for note in _notes_for_burst(record)]
 
     def _config(self, record: dict[str, Any]) -> HarnessConfig:
         """The orchestrator's settings with the task's model on top: what its burst runs with, for what
@@ -1213,7 +1259,9 @@ class TaskRunner:
             self._tell("ended", {**record, "exit": None})
             self.servers.give_back(f"task {record['slug']}", wake=False)  # the lock is held: dispatch goes on
             return
+        given = _notes_for_burst(record)
         record["bursts"].append({"started": _now(), "message": record.get("message"), "offset": offset,
+                                 **({"notes": given} if given else {}),
                                  **({"by_merge": True} if record.get("by_merge") else {}),
                                  **({"by_conflict": True} if record.get("by_conflict") and not record.get("review")
                                     else {}),
@@ -1222,6 +1270,8 @@ class TaskRunner:
                                  **({"model": record.pop("switched_model")}
                                     if record.get("switched_model") and not record.get("review") else {}),
                                  **({"run": run[job.RUN_ID_ENV]} if run else {"branch": record.get("branch")})})
+        if given:
+            record["notes"] = []
         record.update(state="running", boot=self.boot, **launched.record())
         self._write(record)
         self.running[record["slug"]] = launched
@@ -1238,7 +1288,7 @@ class TaskRunner:
                 return
         except TasksError:
             pass  # removed meanwhile
-        result = _result(self._output(slug))
+        result = self._result(slug)
         done_with, fix, review = None, False, None
         with self.lock:
             self.running.pop(slug, None)
@@ -1269,6 +1319,8 @@ class TaskRunner:
                                             metrics=result.get("metrics"), config=result.get("config"),
                                             fallback=result.get("fallback"), project=result.get("project"),
                                             egress=_sandbox_line(self._output(slug), record["bursts"][-1]))
+                if state in ("failed", "cancelled"):
+                    _give_back(record)
                 if isinstance(result.get("project"), dict):  # a project's milestone, its ticks, a plan change
                     criteria = (result.get("metrics") or {}).get("criteria")
                     record["project"] = {**result["project"], "criteria": criteria}
@@ -1307,9 +1359,18 @@ class TaskRunner:
             print(f"tasks: {slug}: {err}", flush=True)
         self.dispatch()
 
+    def _result(self, slug: str, prefix: str = RESULT) -> dict[str, Any]:
+        """What the task's last burst said it came to: {} when it printed no result, whatever the bursts before it
+        in the same output said."""
+        try:
+            burst = (self._read(slug).get("bursts") or [{}])[-1]
+        except TasksError:
+            return {}  # removed meanwhile
+        return _result(self._output(slug), prefix, start=int(burst.get("offset") or 0))
+
     def _answered(self, slug: str, code: int) -> None:
         """A question's burst ended: keep its answer, if it gave one."""
-        result = _result(self._output(slug), JOB_RESULT)
+        result = self._result(slug, JOB_RESULT)
         with self.lock:
             self.running.pop(slug, None)
             try:
@@ -1373,10 +1434,10 @@ def _state(code: int, result: dict[str, Any]) -> str:
     return "failed"
 
 
-def _result(output: Path, prefix: str = RESULT) -> dict[str, Any]:
-    """The last HARNESS_RESULT (or `prefix`) line in the output, or {} if the burst printed none."""
+def _result(output: Path, prefix: str = RESULT, *, start: int = 0) -> dict[str, Any]:
+    """The last HARNESS_RESULT (or `prefix`) line in the output from `start` on, or {} if there is none."""
     try:
-        text = _tail(output)
+        text = _tail(output, start)
     except OSError:
         return {}
     for line in reversed(text.splitlines()):
@@ -1561,10 +1622,41 @@ def _token(record: dict[str, Any]) -> dict[str, Any]:
     return record.get("token") or {}
 
 
+def _for_token(token: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What a task keeps of a limited token: enough to know it by, and to count its bursts."""
+    return {"id": token["id"], "name": token["name"], "max_tasks": token["limits"]["max_tasks"]} if token else None
+
+
+def _counted(record: dict[str, Any]) -> dict[str, Any]:
+    """The limited token whose max_tasks a task's bursts count for: the one it was last continued with, or the one
+    it was made with; or {}."""
+    return record.get("continued_with") or _token(record)
+
+
+def _access(record: dict[str, Any], token: dict[str, Any]) -> str:
+    """TaskRunner.access, of a record."""
+    if _token(record).get("id") == token["id"]:
+        return "own"
+    limits = token["limits"]
+    named = {same_repo(repo) for repo in limits["repos"]} if limits.get("repo_tasks") is True else set()
+    return "repo" if record.get("repo") and same_repo(record["repo"]) in named else ""
+
+
+def _notes_for_burst(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """The waiting notes the burst about to start is given: none for a review, or one for a conflict alone (in which
+    no model may run)."""
+    return [] if record.get("review") or record.get("by_conflict") else list(record.get("notes") or [])
+
+
+def _give_back(record: dict[str, Any]) -> None:
+    """The last burst's notes wait again: it failed or was cut short, perhaps before it read them."""
+    record["notes"] = [*(record["bursts"][-1].get("notes") or []), *(record.get("notes") or [])]
+
+
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record.get(key) for key in (
         "slug", "repo", "prompt", "engine", "provider", "base_url", "model", "profile", "context_window", "settings", "uses", "delegate_to", "mcp", "base_branch", "git_credential", "reviewer_credential", "draft", "auto_continue", "fix_conflicts", "conflict", "auto_review", "review_status", "keep_conversation", "setup", "project", "branch", "created", "created_by",
-        "state", "pr", "pr_state", "rounds", "message", "restarts", "sandbox", "said", "server_wait", "egress",
+        "state", "pr", "pr_state", "rounds", "message", "restarts", "notes", "sandbox", "said", "server_wait", "egress",
         "allow", "runner", "pool", "notify")} | {"from_slack": bool(record.get("slack")), "told": bool(record.get("dm")),
         "bursts": len(record.get("bursts", [])), "last_burst": (record.get("bursts") or [None])[-1],
         "attention": attention(record)}

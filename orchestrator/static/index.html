@@ -413,7 +413,7 @@
     <form id="token-form" autocomplete="off">
       <label>Name (what will use it) <input type="text" name="name" required maxlength="48" placeholder="laptop script"></label>
       <label class="inline"><input type="checkbox" name="limited"> Limited: it can create tasks on the repos below and
-        ask questions, and read, continue and cancel only the tasks it created. For an agent.</label>
+        ask questions, and read, continue, leave notes for and cancel only the tasks it created. For an agent.</label>
       <div id="token-limits" class="hidden">
         <label>Repos, one per line (none: questions only) <textarea name="repos" rows="3" placeholder="owner/repo, or https://forge/owner/repo.git"></textarea></label>
         <div class="grid2">
@@ -422,6 +422,8 @@
         </div>
         <p class="muted">A task can read whatever its repo token can. To keep it to these repos, name a credential whose
           token reaches only them.</p>
+        <label class="inline"><input type="checkbox" name="repo_tasks"> It can also read, continue and leave notes for
+          tasks others made on these repos, with the network and credentials those tasks have</label>
       </div>
       <div class="row"><button class="primary" type="submit">Make token</button><span class="error" id="token-form-error"></span></div>
     </form>
@@ -1285,6 +1287,25 @@ function reviewCell(b) {
     el("pre", { class: "text" }, said.review));
 }
 
+// What to tell the task without starting anything: its waiting notes, and a new one.
+function notesBox(t, draft) {
+  const text = el("textarea", { "data-note": "", maxlength: "4000", placeholder: "Something for it to take into account, besides its own work" });
+  text.value = draft;
+  const waiting = t.notes || [];
+  return el("form", { onsubmit: (event) => { event.preventDefault();
+    taskAct("Note", async () => {
+      await api(`/api/tasks/${t.slug}/notes`, { method: "POST", body: JSON.stringify({ text: text.value }) });
+      text.value = "";
+    }); } },
+    waiting.length ? el("table", {}, el("tr", {}, el("th", {}, "Notes for its next burst"), el("th", {}, "")),
+      ...waiting.map((n) => el("tr", {},
+        el("td", {}, el("pre", { class: "text" }, n.text), el("span", { class: "muted" }, when(n.at) + (n.by ? ` by ${n.by}` : ""))),
+        el("td", {}, el("button", { type: "button", onclick: () => taskAct("Remove the note", () =>
+          api(`/api/tasks/${t.slug}/notes/${n.id}`, { method: "DELETE" })) }, "Remove"))))) : null,
+    el("label", {}, "Leave a note for its next burst (starts nothing)", text),
+    el("div", { class: "row" }, el("button", { type: "submit" }, "Leave note")));
+}
+
 async function renderTask() {
   const box = document.getElementById("task-detail");
   let t;
@@ -1292,7 +1313,10 @@ async function renderTask() {
   catch (err) { box.replaceChildren(el("p", { class: "muted" }, "Gone.")); delete box.dataset.key; return; }
   if (selectedTask !== t.slug) return;
   const output = box.querySelector("pre[data-output]");
-  const key = JSON.stringify([t.slug, t.state, t.pr, t.pr_state, t.bursts.length, t.cancelling, t.sandbox, t.auto_continue, t.fix_conflicts, t.notify, t.told, t.project, t.auto_review, t.review_status, t.attention]);
+  const key = JSON.stringify([t.slug, t.state, t.pr, t.pr_state, t.bursts.length, t.cancelling, t.sandbox, t.auto_continue, t.fix_conflicts, t.notify, t.told, t.project, t.auto_review, t.review_status, t.attention, t.notes]);
+  // A note being written is kept when the task changes under it.
+  const draft = box.dataset.slug === t.slug ? (box.querySelector("[data-note]") || {}).value || "" : "";
+  const writing = document.activeElement === box.querySelector("[data-note]") && draft !== "";
   if (box.dataset.key === key) {
     // Only the output moves while a burst runs; keep it scrolled to the end if it was.
     if (output && output.textContent !== (t.output || "")) {
@@ -1304,6 +1328,7 @@ async function renderTask() {
     return;
   }
   box.dataset.key = key;
+  box.dataset.slug = t.slug;
   const idle = !["queued", "running"].includes(t.state);
   const asking = !t.repo;
   const reply = el("textarea", { placeholder: asking ? (t.state === "answered" ? "A follow-up question" : "A follow-up, or leave empty to ask again")
@@ -1330,7 +1355,9 @@ async function renderTask() {
     b.review ? el("td", { class: "muted" }, reviewCell(b)) :
     el("td", { class: "muted" }, (rounds.length > 1 && b.branch ? `round ${rounds.findIndex((r) => r.branch === b.branch) + 1}: ` : "")
       + (b.message || (b.by_merge ? "next round, started when the PR was merged" : b.by_conflict ? "the PR's conflict with the base branch" : i ? (asking ? "asked again" : "carry on") : "the prompt"))
-      + (b.model ? ` · now on ${b.model}` : "")),
+      + (b.model ? ` · now on ${b.model}` : ""),
+      b.notes ? el("details", {}, el("summary", {}, b.notes.length === 1 ? "with a note" : `with ${b.notes.length} notes`),
+        ...b.notes.map((n) => el("pre", { class: "text" }, n.text))) : null),
     el("td", { class: "muted" }, ((line) => b.metrics
       ? el("details", {}, el("summary", {}, line || "Metrics"), metricsList(b.metrics)) : line)(spentLine([b]) + (b.fallback
       ? `${spentLine([b]) ? " · " : ""}on ${b.fallback.to}: ${b.fallback.from} couldn't be reached` : "")))));
@@ -1383,6 +1410,7 @@ async function renderTask() {
       el("label", {}, "Continue", reply),
       !asking ? el("label", {}, "On another model, from now on (optional) ", switchTo, suggested) : null,
       el("div", { class: "row" }, el("button", { class: "primary", type: "submit" }, t.state === "merged" ? "Start the next round" : "Continue"))) : null,
+    !asking ? notesBox(t, draft) : null,
     reviewable(t) ? reviewForm(t) : null,
     asking ? el("h3", {}, "Answers") : null,
     ...answers,
@@ -1395,6 +1423,7 @@ async function renderTask() {
     el("h3", {}, "Output"),
     el("pre", { class: "text", "data-output": "" }, t.output || ""),
   );
+  if (writing) box.querySelector("[data-note]").focus();
   const shown = box.querySelector("pre[data-output]");
   shown.scrollTop = shown.scrollHeight;
   renderNetwork(t, box.querySelector("[data-network]"));
@@ -2266,7 +2295,7 @@ async function refreshTokens() {
     el("tr", {}, el("th", {}, "Name"), el("th", {}, "Reaches"), el("th", {}, "Made"), el("th", {}, "Last used"), el("th", {}, "")),
     ...found.map((t) => el("tr", {},
       el("td", {}, t.name, el("span", { class: "muted" }, ` orch_${t.id}_…`)),
-      el("td", {}, t.limits ? `its own tasks, ${t.limits.max_tasks} at once, on: ${t.limits.repos.join(", ") || "no repo (questions only)"}`
+      el("td", {}, t.limits ? `its own tasks${t.limits.repo_tasks ? " and others' on its repos" : ""}, ${t.limits.max_tasks} at once, on: ${t.limits.repos.join(", ") || "no repo (questions only)"}`
         + (t.limits.git_credential ? `, with ${t.limits.git_credential}` : "") : "every task"),
       el("td", {}, when(t.created) + (t.created_by ? ` by ${t.created_by}` : "")),
       el("td", {}, t.last_used ? when(t.last_used) : "never"),
@@ -2286,7 +2315,8 @@ document.getElementById("token-form").onsubmit = async (event) => {
   error.textContent = "";
   try {
     const limits = form.limited.checked ? { limited: true, repos: form.repos.value.split(/[\s,]+/).filter(Boolean),
-      max_tasks: Number(form.max_tasks.value), git_credential: form.git_credential.value.trim() } : {};
+      max_tasks: Number(form.max_tasks.value), git_credential: form.git_credential.value.trim(),
+      ...(form.repo_tasks.checked ? { repo_tasks: true } : {}) } : {};
     const made = await api("/api/tokens", { method: "POST", body: JSON.stringify({ name: form.name.value, ...limits }) });
     form.reset();
     document.getElementById("token-limits").classList.add("hidden");

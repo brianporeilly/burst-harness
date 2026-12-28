@@ -62,6 +62,8 @@ class HarnessContext:
     # The base branch merged in (base_branch.py): what to say of it in the first prompt, the harness's own merge
     # commit, the files that conflicted, and how often finishing was refused for a conflict.
     base_note: str = ""
+    # What was left for the task while it ran or waited (run --note), for the first prompt.
+    notes: tuple[str, ...] = ()
     base_merge: str = ""
     conflict_files: tuple[str, ...] = ()
     conflicts: int = 0
