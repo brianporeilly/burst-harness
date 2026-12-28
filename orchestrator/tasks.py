@@ -603,7 +603,7 @@ class TaskRunner:
         if effort and effort not in EFFORTS:
             raise TasksError(f"effort is one of {', '.join(EFFORTS)}.")
         if model and (len(model) > MODEL_CHARS or any(c.isspace() for c in model)):
-            raise TasksError("model is a model's id, such as claude-sonnet-5-5.")
+            raise TasksError("model is a model's id, such as claude-sonnet-5-6.")
         if profile and profile not in self._known_profiles():
             raise TasksError(f"No profile named {profile}.")
         return {"profile": profile} if profile else {"model": model, **({"effort": effort} if effort else {})}

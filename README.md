@@ -360,7 +360,7 @@ state as it was. A Claude Code reviewer can also be given `"effort"` (`low`,
 in a review, in `auto_review` and in a replay. It doesn't use the task's own
 effort, and with no `effort`, Claude Code uses its default. `effort` is refused
 with `"profile"`, because a profile has its own settings. The burst's `review`
-records it, and `said.by` names it, e.g. `Claude Code (claude-sonnet-5-5,
+records it, and `said.by` names it, e.g. `Claude Code (claude-sonnet-5-6,
 effort high)`.
 
 **Replaying a review.** To compare reviewers on changes whose review is

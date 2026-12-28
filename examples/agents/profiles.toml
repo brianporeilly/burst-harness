@@ -33,7 +33,7 @@ use_for = "Short, simple work that is not coding: summaries, lookups, reformatti
 
 [agents.claude]
 provider = "anthropic"
-model_id = "claude-opus-5-5"
+model_id = "claude-opus-5-6"
 use_for = "The hardest work: subtle bugs, design, long multi-step changes, careful review. Costs the most."
 
 [agents.claude-quick]

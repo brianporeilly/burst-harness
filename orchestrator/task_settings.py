@@ -98,7 +98,7 @@ class TaskSettings:
         if key == "fallback_to" and value not in ("", CLAUDE_CODE) and value not in names:
             raise TaskSettingsError(f"fallback_to is {CLAUDE_CODE!r} or a profile's name, not {value!r}.")
         if key == "fallback_model" and (len(value) > MODEL_CHARS or any(c.isspace() for c in value)):
-            raise TaskSettingsError("fallback_model is a model's id, such as claude-sonnet-5-5.")
+            raise TaskSettingsError("fallback_model is a model's id, such as claude-sonnet-5-6.")
         return value
 
     def set(self, changes: dict[str, Any], *, user: str = "") -> None:

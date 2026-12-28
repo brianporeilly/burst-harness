@@ -1205,8 +1205,8 @@ function metricsList(m) {
 
 // A review of a task's open PR (POST /api/tasks/SLUG/review): Claude Code with a model, or a profile, with a fresh
 // context, read-only on the PR's branch; its findings a comment on the PR, which the task's next burst reads.
-const REVIEWERS = [["", "Claude Code (its default model)"], ["claude-opus-5-5", "Claude Code: Opus 5.5"],
-  ["claude-sonnet-5-5", "Claude Code: Sonnet 5.5"]];
+const REVIEWERS = [["", "Claude Code (its default model)"], ["claude-opus-5-6", "Claude Code: Opus 5.6"],
+  ["claude-sonnet-5-6", "Claude Code: Sonnet 5.6"], ["claude-fable-5-2", "Claude Code: Fable 5.2"]];
 const reviewable = (t) => t.repo && t.pr && !["queued", "running", "merged"].includes(t.state)
   && !["merged", "closed"].includes(t.pr_state);
 // A choice of reviewer: Claude Code with a model, or one of Settings' profiles, `current` chosen ({model} or
@@ -1247,7 +1247,7 @@ function reviewForm(t) {
 }
 // The review loop as the API takes it: its reviewer (a reviewerChoice's value) and how many fixes. Opus reviews
 // unless another is chosen.
-const LOOP_REVIEWER = { model: "claude-opus-5-5" };
+const LOOP_REVIEWER = { model: "claude-opus-5-6" };
 const reviewLoop = (choice, cycles) => ({ ...reviewerOf(choice), max_cycles: Number(cycles) || 3 });
 // A task's review loop, on or off: its reviewer and fixes chosen while it is off, and shown while it is on.
 function reviewLoopToggle(t) {
@@ -1563,7 +1563,7 @@ function taskModelFields() {
   const server = ["llamacpp", "openai"].includes(provider);
   taskForm.base_url.required = !own && provider === "llamacpp";
   taskForm.base_url.placeholder = own ? (defaults.base_url ? `default (${defaults.base_url})` : "the provider's own") : provider === "anthropic" ? "Anthropic's own" : provider === "openai" ? "OpenAI's own, or a compatible server's" : server ? "http://llm.lan:8080" : "the provider's own";
-  taskForm.model.placeholder = codex ? "Codex default" : own ? `default (${defaults.model})` : provider === "anthropic" ? "default (claude-opus-5-5)" : provider === "llamacpp" ? "the server's model" : "pick or type one";
+  taskForm.model.placeholder = codex ? "Codex default" : own ? `default (${defaults.model})` : provider === "anthropic" ? "default (claude-opus-5-6)" : provider === "llamacpp" ? "the server's model" : "pick or type one";
   taskForm.context_window.placeholder = own ? `default (${defaults.context_window})` : "default (1000000)";
   const held = credentialsHeld;
   const key = held.anthropic_api_key || (claude && held.claude_oauth_token);

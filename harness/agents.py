@@ -12,7 +12,7 @@ file, a job.toml; never a repo's, as it says where requests go):
 
     [agents.reviewer]
     provider = "anthropic"
-    model_id = "claude-opus-5-5"
+    model_id = "claude-opus-5-6"
     use_for = "Reviewing a change before it is finished; hard debugging"
 
 It takes the model settings (MODEL_KEYS) and use_for, what it is good at,
