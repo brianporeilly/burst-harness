@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.98.0 (2026-12-28)
+
+### Features
+
+- **sandbox**: A burst waits out its sandbox's image pull, up to 45 minutes
+  ([#135](https://github.com/brianporeilly/burst-harness/pull/135),
+  [`991a05b`](https://github.com/brianporeilly/burst-harness/commit/991a05b7354e3af5af0faecdf562ca95475d6c37))
+
+
 ## v0.97.0 (2026-12-28)
 
 ### Features
