@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.96.0 (2026-12-28)
+
+### Features
+
+- **tasks**: Side tasks, which leave a project's plan and progress files alone
+  ([#133](https://github.com/brianporeilly/burst-harness/pull/133),
+  [`7d0d2d0`](https://github.com/brianporeilly/burst-harness/commit/7d0d2d09c5b6f6b4721882346f229cc7e779e41a))
+
+
 ## v0.95.0 (2026-12-28)
 
 ### Features
