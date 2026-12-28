@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.97.0 (2026-12-28)
+
+### Features
+
+- **models**: Opus 5.6 by default, and reviews by Opus 5.6, Sonnet 5.6 or Fable 5.2
+  ([#134](https://github.com/brianporeilly/burst-harness/pull/134),
+  [`5617a99`](https://github.com/brianporeilly/burst-harness/commit/5617a99e6a4db01da3e4f10eaa35a09527b75cd0))
+
+
 ## v0.96.0 (2026-12-28)
 
 ### Features
