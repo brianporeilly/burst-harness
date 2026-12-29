@@ -12,6 +12,7 @@ The modes and what is recorded are in ow_policy.py, which the Claude Code engine
   (ow_policy.duplicate). A call that ran out of time ("Execution timed out after N seconds") is
   counted in every mode, off included: metrics' `shell_timeouts`.
 * shell_limit(): the prompt's line about the shell's timeout.
+* tell_limit(): has the sandbox tell ow, in each shell call, how long that call may run.
 * note(): the paragraph about ow for the system prompt (`ow_note`), in every mode but off.
 * stop_jobs(): before the harness commits, in every mode but off, any ow job still running is recorded
   (metrics.ow.left_running) and stopped, so nothing goes on writing into the worktree.
@@ -74,6 +75,14 @@ def note(cfg: Any, timeout: int | None = None) -> str:
     default, most = capped(cfg, timeout or cfg.shell_timeout), cfg.shell_timeout_max
     limit = f"{default}s unless you give it one" + (f", at most {most}s" if most > 0 else "")
     return f"\n\n{NOTE.format(limit=limit)}"
+
+
+def tell_limit(sandbox: Any, cfg: Any) -> Any:
+    """The sandbox, each of whose timed commands is now told its timeout, as settled for that call, in
+    OUTWAIT_SHELL_TIMEOUT: ow ends its waits before it. In every mode but off, the prompt's alone included."""
+    if ow_policy.check_mode(cfg.ow_hook) != "off":
+        sandbox.timeout_env = ow_policy.LIMIT
+    return sandbox
 
 
 def of(ctx: Any) -> ow_policy.Record:
@@ -140,10 +149,10 @@ class OwHook(InterventionHandler):
             own = changes["timeout"] = most
         if self.record.mode in ow_policy.CHECKED:
             given = changes.get("timeout") or own or DEFAULT_SHELL_TIMEOUT
-            found, line = ow_policy.suggestions(self._ask, command)
+            found, line = ow_policy.suggestions(self._ask, command, limit=given)
             starts = ow_policy.STARTS_JOB.search(command) or self.record.mode == "run" and ow_policy.STARTS_JOB.search(line)
             now = ow_policy.running(self._ask) if starts else None
-            over = ow_policy.over_timeout(command, given)
+            over = ow_policy.over_timeout(command, given, self._ask)
             action, text = self.record.decide(command, found, line, over, own, now)
             if action == "refused":
                 return Deny(reason=text)

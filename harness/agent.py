@@ -455,7 +455,7 @@ def _helper(target: ExecTarget, cfg: HarnessConfig, state_dir: str, *, prompt: s
 
     `prompt` is added to its instructions; a read-only one can read files but not write or edit them.
     """
-    sandbox = target.sandbox()
+    sandbox = ow_hook.tell_limit(target.sandbox(), cfg)
     if read_only and sandbox.get_tools():
         sandbox = _read_only(sandbox)
     exec_tools = exec_tools_for(sandbox, read_only=read_only)
@@ -543,7 +543,7 @@ def build_agent(ctx: HarnessContext) -> tuple[Agent, SnapshotSessionManager]:
     state_dir.mkdir(parents=True, exist_ok=True)
 
     model = build_model(cfg)
-    sandbox = target.sandbox()
+    sandbox = ow_hook.tell_limit(target.sandbox(), cfg)
     exec_tools = exec_tools_for(sandbox)
 
     # One storage backend; the session manager and offloader both resolve from

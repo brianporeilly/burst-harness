@@ -656,9 +656,15 @@ better with it:
   with certainty (`if make | grep x`) is refused as in `refuse`, and counted
   (`no_line`).
 
+In every mode but `off`, the harness tells `ow` how long a shell call may run
+(`OUTWAIT_SHELL_TIMEOUT`), over any value the sandbox has: from 0.5.0 on, `ow`'s
+waits end before that when they give no `--timeout`. On Strands it is each
+call's own timeout, after `shell_timeout_max`. On Claude Code it is one value for
+all calls, the Bash default, at most 10 minutes. Codex is not told.
+
 `advise`, `refuse` and `run` also add up the line's own `ow` waits (each
-`ow wait`, and each `ow run` that waits, by its `--timeout`: `ow`'s 9 minutes
-when none is given). Waits as long as the shell call's timeout or longer would
+`ow wait`, and each `ow run` that waits, by its `--timeout`; when none is given,
+9 minutes, or from 0.5.0 on what `ow` makes of the limit it was told). Waits as long as the shell call's timeout or longer would
 be cut off before `ow` reports, so `advise` and `refuse` treat that as one more
 suggestion (`wait_over_timeout`), and `run` gives the call the time instead, up
 to 30 minutes (`lengthened`). On Claude Code a call run in the background is

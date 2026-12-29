@@ -10,6 +10,8 @@ from typing import Any
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.sandbox.types import ExecutionResult, StreamChunk
 
+from . import ow_policy
+
 
 class RepoEnvironment(NotASandboxLocalEnvironment):
     """Run commands on the host, rooted at one repo.
@@ -19,6 +21,8 @@ class RepoEnvironment(NotASandboxLocalEnvironment):
     the harness process happens to be in and `cd` would never persist. This is
     not isolation -- commands still run with full host privileges.
     """
+
+    timeout_env = ""  # as CommandSandbox's
 
     def __init__(self, root: Path, *, inherit_venv: bool = False) -> None:
         self.root = Path(root).resolve()
@@ -33,8 +37,10 @@ class RepoEnvironment(NotASandboxLocalEnvironment):
         # `execute()` passes cwd=None explicitly, so setdefault would not fire.
         if kwargs.get("cwd") is None:
             kwargs["cwd"] = str(self.root)
-        if self._env:
-            kwargs["env"] = {**self._env, **(kwargs.get("env") or {})}
+        told = {self.timeout_env: ow_policy.duration(kwargs["timeout"])} \
+            if self.timeout_env and kwargs.get("timeout") is not None else {}
+        if self._env or told:
+            kwargs["env"] = {**self._env, **told, **(kwargs.get("env") or {})}
         return kwargs
 
     async def execute_streaming(self, *args: Any, **kwargs: Any) -> AsyncGenerator[StreamChunk | ExecutionResult]:

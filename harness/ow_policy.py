@@ -60,6 +60,8 @@ CHECKED = ("advise", "refuse", "run")
 WAIT_SECONDS = 100  # each `ow wait` in a `line` waits this long at most
 WAIT_MARGIN = 60  # and the rest of the line this long, for its shell call's timeout
 WAIT_DEFAULT = 540  # ow's own --timeout when none is given: 9 minutes
+LIMIT = "OUTWAIT_SHELL_TIMEOUT"  # what tells ow how long the shell call may run
+FOLLOWS_LIMIT = (0, 5)  # the first ow whose waits without a --timeout end before LIMIT
 WAIT_MOST = 1800  # run: the longest timeout given to a shell call for its waits
 OWN_TIMEOUT = WAIT_SECONDS + WAIT_MARGIN  # a call the model gave this long or longer: ow's suggestions set aside
 OVERRIDE_AT = 3  # the time the same refused line is let through
@@ -84,13 +86,15 @@ def check_mode(mode: str) -> str:
 
 
 def suggestions(run: Callable[[str], tuple[int, str]], command: str, *,
-                background: bool = False) -> tuple[list[dict[str, Any]], str]:
+                background: bool = False, limit: float | None = None) -> tuple[list[dict[str, Any]], str]:
     """ow's suggestions for one line, and its `line` to run instead ("" when it gives none); `run(shell)` gives a
     shell command's exit code and output. Nothing when it has no suggestion, or the check could not be made.
     `background`: the line runs in the background (Claude Code's run_in_background), where ow lets wait loops and
-    sleeps pass."""
+    sleeps pass. `limit`: the seconds the line's call may run, which the waits ow suggests keep to (0.4.0; an
+    older ow suggests 100 s)."""
     flags = " --background" if background else ""
-    code, out = run(f"ow suggest --json{flags} -- {shlex.quote(command)}")
+    told = f"{LIMIT}={duration(limit)} " if limit else ""
+    code, out = run(f"{told}ow suggest --json{flags} -- {shlex.quote(command)}")
     if code != 1:  # 0: nothing to suggest; anything else: no ow, or it failed
         return [], ""
     try:
@@ -117,9 +121,26 @@ def _seconds(text: str) -> float | None:
     return float(found.group(1)) * {"ms": 0.001, "s": 1, None: 1, "m": 60, "h": 3600, "d": 86400}[found.group(2)]
 
 
-def _timeout(options: list[str]) -> float:
+def duration(seconds: float) -> str:
+    """Seconds as ow reads them, rounded down to whole ones: at least 1."""
+    return f"{max(1, int(seconds))}s"
+
+
+def default_wait(run: Callable[[str], tuple[int, str]], limit: float) -> float:
+    """The seconds an ow wait without a --timeout takes at most, in a call told `limit` (LIMIT): from FOLLOWS_LIMIT
+    on, 20 s less than the limit, or a sixth less when that is shorter. Before it, or when ow's version can't be
+    told, WAIT_DEFAULT."""
+    code, out = run("ow --version")
+    found = re.search(r"(\d+)\.(\d+)", out) if code == 0 else None
+    if not found or (int(found.group(1)), int(found.group(2))) < FOLLOWS_LIMIT:
+        return WAIT_DEFAULT
+    limit = max(1, int(limit))
+    return max(1, int(limit - min(limit / 6, 20)))
+
+
+def _timeout(options: list[str], default: float) -> float:
     """The --timeout the options give: the last one, as ow takes it (0.3.0: a repeated one is no error)."""
-    found = WAIT_DEFAULT
+    found = default
     for i, option in enumerate(options):
         value = option[len("--timeout="):] if option.startswith("--timeout=") else (
             options[i + 1] if option == "--timeout" and i + 1 < len(options) else None)
@@ -128,9 +149,9 @@ def _timeout(options: list[str]) -> float:
     return found
 
 
-def waits(command: str) -> float:
+def waits(command: str, default: float = WAIT_DEFAULT) -> float:
     """The seconds a shell line's ow waits can take, one after another: each `ow wait`, and each `ow run` that
-    waits (--wait, --until, --fail-on, --stall), up to its --timeout (ow's 9 minutes when none is given; `none`
+    waits (--wait, --until, --fail-on, --stall), up to its --timeout (`default` when none is given; `none`
     is no limit). One sent to the background (`&`) waits for nothing. 0 for a line that can't be read."""
     try:
         lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
@@ -148,7 +169,7 @@ def waits(command: str) -> float:
             options = words[:words.index("--")] if "--" in words else words
             waiting = tokens[i + 1] == "wait" or any(o.split("=")[0] in RUN_WAITS for o in options)
             if waiting and not (end < len(tokens) and tokens[end] == "&"):
-                total += _timeout(options)
+                total += _timeout(options, default)
             i = end
             continue
         start = tokens[i] in SEPARATORS or tokens[i] in STARTS
@@ -283,9 +304,14 @@ def _instead(job_id: str, options: list[str]) -> str:
     return shlex.join(["ow", "wait", job_id, *kept])
 
 
-def over_timeout(command: str, timeout: float) -> dict[str, Any] | None:
-    """The harness's own suggestion, ow's shape, when a line's ow waits could outlast its shell call."""
+def over_timeout(command: str, timeout: float, run: Callable[[str], tuple[int, str]] | None = None,
+                 limit: float | None = None) -> dict[str, Any] | None:
+    """The harness's own suggestion, ow's shape, when a line's ow waits could outlast its shell call. `run`, to ask
+    which ow is there: a newer one keeps its waits to `limit`, what it is told of the call (its timeout, when
+    not given)."""
     seconds = waits(command)
+    if seconds >= timeout and run is not None:
+        seconds = waits(command, default_wait(run, limit or timeout))
     if seconds < timeout:
         return None
     took = "have no limit" if math.isinf(seconds) else f"add up to {seconds:g}s"
@@ -459,6 +485,7 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     parser.add_argument("--phase", required=True, choices=("pre", "post"))
     parser.add_argument("--log", required=True)
     parser.add_argument("--shell-timeout", type=int, default=120)  # the Bash call's timeout when it gives none
+    parser.add_argument("--ow-limit", type=int)  # the seconds LIMIT tells ow, in every call; None: LIMIT is not set
     args = parser.parse_args(argv)
     try:
         event = json.load(sys.stdin)
@@ -469,7 +496,8 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
         timeout = own or args.shell_timeout
         # In the background, the call returns at once: its waits outlast nothing.
         background = tool_input.get("run_in_background") is True
-        over = None if background else over_timeout(str(command), timeout)
+        over = None if background else over_timeout(str(command), timeout, run if args.ow_limit else None,
+                                                        args.ow_limit)
     except (ValueError, AttributeError):
         return 0
     if not isinstance(command, str) or not command.strip():
@@ -486,7 +514,7 @@ def main(argv: list[str] | None = None, run: Callable[[str], tuple[int, str]] = 
     aside = len(record.set_aside)
     now = running(run, str(event.get("cwd") or os.getcwd()), started=args.phase == "post") \
         if checked and STARTS_JOB.search(command) else None
-    action, text = record.decide(command, suggestions(run, command, background=background)[0], over=over, own_timeout=own, now=now) \
+    action, text = record.decide(command, suggestions(run, command, background=background, limit=timeout)[0], over=over, own_timeout=own, now=now) \
         if checked else ("", "")
     new += [{"set_aside": code} for code in record.set_aside[aside:]]
     if action:

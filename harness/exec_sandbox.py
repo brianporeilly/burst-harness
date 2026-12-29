@@ -31,6 +31,8 @@ from strands.vended_tools.shell.types import SANDBOX_SHELL_DESCRIPTION
 from strands.vended_tools.write import make_write
 from strands.vended_tools.write.write import DEFAULT_WRITE_DESCRIPTION
 
+from . import ow_policy
+
 # Runs a command ($1) for at most $0 seconds, stopped inside the target. Ending the exec client here, which is all
 # Strands' own timeout can do, leaves the command running there. coreutils' timeout signals its process group, so
 # what the command started goes too, but not what has a session of its own (an `ow` job). GNU's kills the group
@@ -61,6 +63,8 @@ def file_tools(sandbox: Sandbox, *, root: str, where: str = "", prefix: str = ""
 
 class CommandSandbox(PosixShellSandbox):
     """Execute commands by prefixing them with an exec argv."""
+
+    timeout_env = ""  # set in each command that has a timeout, to that timeout ("180s"); "": nothing is (ow_hook)
 
     def __init__(self, prefix: list[str], *, working_dir: str | None = None, where: str = "",
                  stdin_prefix: list[str] | None = None, env: dict[str, str] | None = None) -> None:
@@ -107,6 +111,8 @@ class CommandSandbox(PosixShellSandbox):
     ) -> AsyncGenerator[StreamChunk | ExecutionResult]:
         """Execute a command in the target, streaming output. At `timeout` it is killed there, and what it
         started with it, before SandboxTimeoutError is raised."""
+        if timeout is not None and self.timeout_env:
+            env = {self.timeout_env: ow_policy.duration(timeout), **(env or {})}
         shell = self._shell(command, cwd=cwd, env=env)
         run = ["sh", "-c", shell] if timeout is None else ["sh", "-c", TIMED, f"{timeout:f}", shell]
         started = time.monotonic()
