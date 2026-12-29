@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.100.0 (2026-12-29)
+
+### Features
+
+- **agent**: Ow_note replaces the prompt's text about ow, and shell_timeout_max caps a call's
+  timeout ([#138](https://github.com/brianporeilly/burst-harness/pull/138),
+  [`4facef5`](https://github.com/brianporeilly/burst-harness/commit/4facef5b3c2e5e1f3d128f66e05717ec163b1514))
+
+
 ## v0.99.1 (2026-12-29)
 
 ### Bug Fixes
