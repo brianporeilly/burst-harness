@@ -32,11 +32,12 @@ from strands.vended_tools.write import make_write
 from strands.vended_tools.write.write import DEFAULT_WRITE_DESCRIPTION
 
 # Runs a command ($1) for at most $0 seconds, stopped inside the target. Ending the exec client here, which is all
-# Strands' own timeout can do, leaves the command running there. coreutils' timeout kills its process group, so
-# what the command started goes too, but not what has a session of its own (an `ow` job).
-TIMED = ('command -v timeout >/dev/null 2>&1 && exec timeout -s KILL "$0" sh -c "$1"; '
-         'exec sh -c "$1"')
-KILLED = 137  # timeout's exit code after -s KILL
+# Strands' own timeout can do, leaves the command running there. coreutils' timeout signals its process group, so
+# what the command started goes too, but not what has a session of its own (an `ow` job). GNU's kills the group
+# outright; uutils' (Ubuntu's) would only kill the shell that way, so any other ends the group with TERM first.
+TIMED = ('how="-k 2"; case "$(timeout --version 2>/dev/null)" in *GNU*) how="-s KILL";; esac; '
+         'command -v timeout >/dev/null 2>&1 && exec timeout $how "$0" sh -c "$1"; exec sh -c "$1"')
+STOPPED = (124, 137)  # timeout's exit codes for a command it ended: by TERM, by KILL
 TIMEOUT_GRACE = 10  # seconds past the timeout before the exec client is given up on: the target didn't answer
 
 # What a read-only agent is not given (agents.py's read_only): it reads, and runs, but changes no files.
@@ -116,7 +117,7 @@ class CommandSandbox(PosixShellSandbox):
                 timeout=None if timeout is None else timeout + TIMEOUT_GRACE,
                 enoent_message=f"{self.prefix[0]} is not installed or not on PATH",
             ):
-                if timeout is not None and isinstance(chunk, ExecutionResult) and chunk.exit_code == KILLED \
+                if timeout is not None and isinstance(chunk, ExecutionResult) and chunk.exit_code in STOPPED \
                         and time.monotonic() - started >= timeout:
                     raise SandboxTimeoutError(timeout, chunk.stdout, chunk.stderr)
                 yield chunk
