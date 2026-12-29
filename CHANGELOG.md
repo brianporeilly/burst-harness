@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.99.0 (2026-12-29)
+
+### Features
+
+- **metrics**: What a burst used of its sandbox: memory, CPU and disk waits
+  ([#136](https://github.com/brianporeilly/burst-harness/pull/136),
+  [`d9b34ba`](https://github.com/brianporeilly/burst-harness/commit/d9b34ba26fe97fde46ad2efc4c239ad85052c3f0))
+
+
 ## v0.98.0 (2026-12-28)
 
 ### Features
