@@ -43,6 +43,7 @@ from . import (
     state,
     terminal,
     transcript,
+    usage,
 )
 from .agent import OutputLimit, build_agent, call
 from .claude_code import ClaudeCodeEngine
@@ -520,7 +521,8 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
         "metrics": metrics.burst(ctx.lead_metrics, ctx.delegated, seconds=time.time() - ctx.started,
                                  fixups=ctx.fixups, handoffs=ctx.handoffs, checks=ctx.checks,
                                  setup=ctx.setup, review=ctx.review, criteria=criteria, records=ctx.records,
-                                 ow=ow_hook.numbers(ctx, timeouts_known=ctx.cfg.engine == "strands")),
+                                 ow=ow_hook.numbers(ctx, timeouts_known=ctx.cfg.engine == "strands"),
+                                 sandbox=ctx.sandbox_usage),
         "config": metrics.config_label(ctx.cfg),
     }
     try:
@@ -557,16 +559,19 @@ def _session(args: argparse.Namespace, body: Callable[[HarnessContext], str | No
     ctx = _open(args)
     report = None
     since = time.time()
+    meter = usage.Meter(ctx.target).start()
     try:
         print(f"Working in: {ctx.target.describe()} (engine: {ctx.cfg.engine})")
         report = body(ctx)
     except BaseException:
         _killed(ctx, since)
+        ctx.sandbox_usage = meter.stop()
         _close(ctx)
         # Said even when the run dies, so a launcher knows whether the sandbox was kept.
         _result_line(ctx, ctx.terminal or "error")
         raise
     _killed(ctx, since)
+    ctx.sandbox_usage = meter.stop()
     _close(ctx)
     return _finish(report, ctx)
 
