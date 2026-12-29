@@ -914,6 +914,8 @@ def cmd_review(args: argparse.Namespace) -> int:
             if not git.remote_has_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth):
                 raise SystemExit(f"{ctx.branch} is not on {cfg.remote}: nothing to review.")
             print(git.sync_branch(ctx.target, ctx.branch, remote=cfg.remote, auth=ctx.auth))
+        if args.max_calls and cfg.engine == "codex" and not args.by:
+            raise SystemExit("Codex reports no count of its model calls: limit its review with --max-minutes.")
         minutes, calls = args.max_minutes or cfg.pr_review_max_minutes, args.max_calls or cfg.pr_review_max_calls
         ctx.cfg = replace(cfg, review_max_minutes=minutes, review_max_calls=calls, max_model_calls=calls,
                           max_burst_minutes=minutes, max_cost_usd=0.0)
@@ -1487,7 +1489,8 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--side", action="store_true", help="The PR is a side task's (run --side): reviewed against its "
                                                         "task document, not the project's milestone.")
     rv.add_argument("--branch", help="The PR's branch (default: the branch prefix and the slug).")
-    rv.add_argument("--by", help="A profile ([agents.NAME]) to review with, rather than Claude Code.")
+    rv.add_argument("--by", help="A profile ([agents.NAME]) to review with, rather than the engine's "
+                                   "own model (claude-code or codex).")
     rv.add_argument("--replay", action="store_true", help="Review the change from --base to --head as it stood, "
                                                           "without what was said on the PR, and post nothing.")
     rv.add_argument("--base", help="With --replay: the commit the change is against (the PR's merge base).")

@@ -140,6 +140,13 @@ def test_claude_code_reviews_with_opus_sonnet_or_fable_and_the_loop_starts_on_op
     assert f'"default ({HarnessConfig().model_id})"' in text  # what the task form says is used is what is used
 
 
+def test_every_reviewer_choice_offers_codex():
+    text = PAGE.read_text()
+    choice = text[text.index("function reviewerChoice("):text.index("function reviewForm(t)")]
+    assert '{ value: "codex:" }, "Codex (its default model)"' in choice and 'engine: "codex"' in choice
+    assert 'kind === "codex" ? { engine: "codex", model: name }' in choice
+
+
 def test_a_new_task_can_be_led_by_a_profile():
     text = PAGE.read_text()
     assert '<select name="profile"><option value="">' in text
