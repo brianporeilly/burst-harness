@@ -678,7 +678,9 @@ Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's
 `metrics.ow` has each decision and what the model's next shell call did (ran
 `ow`, ran the same command again, something else), and the `ow` jobs left
 running, which are stopped before the harness commits. `metrics.shell_timeouts`
-counts the shell calls that ran out of time, in every mode (Strands only).
+counts the shell calls that ran out of time, in every mode (Strands only). Such a
+call is killed in the sandbox with everything it started, except what has a
+session of its own (an `ow` job).
 
 **Rust without rustup.** The sandbox image's Rust is Fedora's, updated with the
 image, with the wasm32-unknown-unknown target. There is no rustup, since it would

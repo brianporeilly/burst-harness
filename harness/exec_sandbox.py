@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import shlex
+import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
 from strands.sandbox.base import Sandbox
+from strands.sandbox.errors import SandboxTimeoutError
 from strands.sandbox.posix_shell import PosixShellSandbox, validate_env_keys
 from strands.sandbox.stream_process import _stream_process
 from strands.sandbox.types import ExecutionResult, StreamChunk
@@ -28,6 +30,14 @@ from strands.vended_tools.shell import make_shell
 from strands.vended_tools.shell.types import SANDBOX_SHELL_DESCRIPTION
 from strands.vended_tools.write import make_write
 from strands.vended_tools.write.write import DEFAULT_WRITE_DESCRIPTION
+
+# Runs a command ($1) for at most $0 seconds, stopped inside the target. Ending the exec client here, which is all
+# Strands' own timeout can do, leaves the command running there. coreutils' timeout kills its process group, so
+# what the command started goes too, but not what has a session of its own (an `ow` job).
+TIMED = ('command -v timeout >/dev/null 2>&1 && exec timeout -s KILL "$0" sh -c "$1"; '
+         'exec sh -c "$1"')
+KILLED = 137  # timeout's exit code after -s KILL
+TIMEOUT_GRACE = 10  # seconds past the timeout before the exec client is given up on: the target didn't answer
 
 # What a read-only agent is not given (agents.py's read_only): it reads, and runs, but changes no files.
 WRITING = ("write", "edit")
@@ -94,15 +104,24 @@ class CommandSandbox(PosixShellSandbox):
         env: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamChunk | ExecutionResult]:
-        """Execute a command in the target, streaming output."""
-        args = [*self.prefix[1:], "sh", "-c", self._shell(command, cwd=cwd, env=env)]
-        async for chunk in _stream_process(
-            self.prefix[0],
-            args,
-            timeout=timeout,
-            enoent_message=f"{self.prefix[0]} is not installed or not on PATH",
-        ):
-            yield chunk
+        """Execute a command in the target, streaming output. At `timeout` it is killed there, and what it
+        started with it, before SandboxTimeoutError is raised."""
+        shell = self._shell(command, cwd=cwd, env=env)
+        run = ["sh", "-c", shell] if timeout is None else ["sh", "-c", TIMED, f"{timeout:f}", shell]
+        started = time.monotonic()
+        try:
+            async for chunk in _stream_process(
+                self.prefix[0],
+                [*self.prefix[1:], *run],
+                timeout=None if timeout is None else timeout + TIMEOUT_GRACE,
+                enoent_message=f"{self.prefix[0]} is not installed or not on PATH",
+            ):
+                if timeout is not None and isinstance(chunk, ExecutionResult) and chunk.exit_code == KILLED \
+                        and time.monotonic() - started >= timeout:
+                    raise SandboxTimeoutError(timeout, chunk.stdout, chunk.stderr)
+                yield chunk
+        except SandboxTimeoutError as err:  # the grace ran out: say the timeout that was asked for
+            raise SandboxTimeoutError(timeout, err.stdout, err.stderr) from None
 
     async def write_file(self, path: str, content: bytes, **kwargs: Any) -> None:
         """Write bytes to a file in the target, sent on stdin.
