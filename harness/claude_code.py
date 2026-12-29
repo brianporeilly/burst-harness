@@ -342,10 +342,10 @@ class ClaudeCodeEngine(TaskOutcome):
         """The seconds a Bash call gets when it gives no timeout: shell_timeout when it is set (hook_settings gives
         the Bash tool it), else the target's BASH_DEFAULT_TIMEOUT_MS, at most its BASH_MAX_TIMEOUT_MS (Claude
         Code's own 10 minutes when unset): the sandbox image's is 30 minutes. Claude Code's own 2 minutes
-        without either."""
+        without either. At most shell_timeout_max."""
         cfg = self.ctx.cfg
         if cfg.shell_timeout != ow_hook.DEFAULT_SHELL_TIMEOUT:
-            return cfg.shell_timeout
+            return ow_hook.capped(cfg, cfg.shell_timeout)
         if self.bash_default is None:
             found = self.target.run_shell('printf "%s,%s" "${BASH_DEFAULT_TIMEOUT_MS:-}" "${BASH_MAX_TIMEOUT_MS:-}"',
                                           check=False, cwd="/")
@@ -355,7 +355,7 @@ class ClaudeCodeEngine(TaskOutcome):
                 self.bash_default = max(1, min(int(given), cap) // 1000)
             else:
                 self.bash_default = ow_hook.DEFAULT_SHELL_TIMEOUT
-        return self.bash_default
+        return ow_hook.capped(cfg, self.bash_default)
 
     def hook_settings(self) -> str:
         cfg = self.ctx.cfg
@@ -379,7 +379,12 @@ class ClaudeCodeEngine(TaskOutcome):
                                    "--log", self.ow_log])
                 settings["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command",
                                                                                        "command": note}]})
-        if cfg.shell_timeout != ow_hook.DEFAULT_SHELL_TIMEOUT:
+        if cfg.shell_timeout_max > 0:
+            # Claude Code cuts a longer timeout to its maximum itself, and tells the model what that is. A command
+            # still running then is moved to the background, not stopped.
+            settings["env"] = {"BASH_DEFAULT_TIMEOUT_MS": str(self.shell_default() * 1000),
+                               "BASH_MAX_TIMEOUT_MS": str(cfg.shell_timeout_max * 1000)}
+        elif cfg.shell_timeout != ow_hook.DEFAULT_SHELL_TIMEOUT:
             # The Bash tool's default, and its most allowed, so the default is never cut back to it.
             ms = cfg.shell_timeout * 1000
             settings["env"] = {"BASH_DEFAULT_TIMEOUT_MS": str(ms), "BASH_MAX_TIMEOUT_MS": str(max(ms, BASH_MAX_MS))}
@@ -555,6 +560,17 @@ class ClaudeCodeEngine(TaskOutcome):
         print(f"\n! Stopping Claude Code: {limits.reason}.", file=sys.stderr, flush=True)
         self._end()
 
+    def _note_timeout(self, block: dict[str, Any]) -> None:
+        """Count a Bash call that asked for more than shell_timeout_max. Not one run in the background, whose
+        timeout is another limit's."""
+        given = block.get("input") or {}
+        asked = given.get("timeout")  # milliseconds
+        if block.get("name") != "Bash" or given.get("run_in_background") is True \
+                or not isinstance(asked, (int, float)) or isinstance(asked, bool):
+            return
+        if ow_hook.capped(self.ctx.cfg, asked / 1000) < asked / 1000:
+            ow_hook.of(self.ctx).capped.append(asked / 1000)
+
     def _on_line(self, line: str) -> None:
         try:
             event = json.loads(line)
@@ -571,6 +587,7 @@ class ClaudeCodeEngine(TaskOutcome):
                     print(block["text"].strip())
                 elif block.get("type") == "tool_use":
                     self.tool_calls += 1
+                    self._note_timeout(block)
                     print(f"  -> {block.get('name')}: {_brief(block.get('input'))}")
         elif kind == "user":
             content = (event.get("message") or {}).get("content")

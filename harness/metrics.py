@@ -27,6 +27,9 @@
                        backlog, ticks}, each a count (docs/project-layout.md)
   shell_timeouts       shell calls that ran out of time: {count, seconds} (the seconds each was allowed, summed); None
                        for an engine whose shell calls the harness doesn't see (Claude Code, Codex)
+  shell_timeout_capped the shell calls given a longer timeout than shell_timeout_max allows, and cut to it: {max, count,
+                       asked} (the seconds each asked for, the first 100); None without a cap, or for an engine
+                       whose shell calls were not seen (Codex, an interactive session)
   sandbox              what the run used of its sandbox (usage.py): {memory_limit, memory_peak, out_of_memory, cpu_seconds,
                        cpu_throttled_seconds, memory_wait_seconds, io_wait_seconds, disk_read_bytes,
                        disk_written_bytes}; None where it has none of its own to read (this machine, a plain host)
@@ -187,8 +190,8 @@ def burst(lead: dict[str, Any] | None, delegated: dict[str, dict[str, Any]], *, 
           criteria: dict[str, int] | None = None, records: dict[str, int] | None = None,
           ow: dict[str, Any] | None = None, sandbox: dict[str, Any] | None = None) -> dict[str, Any]:
     """`metrics` for a run: the lead's numbers (None when the engine recorded none), its wall time and loop
-    counts, and the cost of the lead and its delegates together. `ow`: ow_hook.numbers()'s `ow` and
-    `shell_timeouts`. `sandbox`: usage.Meter.stop()'s."""
+    counts, and the cost of the lead and its delegates together. `ow`: ow_hook.numbers()'s `ow`,
+    `shell_timeouts` and `shell_timeout_capped`. `sandbox`: usage.Meter.stop()'s."""
     lead = lead or {}
     standard = ("model_seconds", "tool_seconds", "model_calls", "tool_calls", "tool_errors", "tokens",
                 "peak_prompt_tokens", *COUNTERS)
@@ -209,6 +212,7 @@ def burst(lead: dict[str, Any] | None, delegated: dict[str, dict[str, Any]], *, 
         "criteria": criteria,
         "records": {kind: (records or {}).get(kind, 0) for kind in RECORDS},
         "shell_timeouts": (ow or {}).get("shell_timeouts"),
+        "shell_timeout_capped": (ow or {}).get("shell_timeout_capped"),
         "ow": (ow or {}).get("ow"),
         "sandbox": sandbox,
         # What only an engine reports (Claude Code's: per model, the plan; claude_usage.py), as it reports it.
@@ -237,5 +241,5 @@ SHAPING = frozenset({
     "merge_base", "check_command", "check_timeout", "setup_command", "setup_timeout",
     "review_with", "review_max_minutes", "review_max_calls",
     "loop_warn", "loop_stop", "repeat_notice", "record_nudge_calls", "record_send_back", "docs_style",
-    "shell_timeout", "ow_hook",
+    "shell_timeout", "shell_timeout_max", "ow_hook", "ow_note",
 })
