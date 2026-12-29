@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.100.1 (2026-12-29)
+
+### Bug Fixes
+
+- **agent**: A shell call that times out is killed in the sandbox, not just given up on
+  ([#139](https://github.com/brianporeilly/burst-harness/pull/139),
+  [`2040992`](https://github.com/brianporeilly/burst-harness/commit/20409926e9a37735cdfa31d288d375ca4d57aaae))
+
+
 ## v0.100.0 (2026-12-29)
 
 ### Features
