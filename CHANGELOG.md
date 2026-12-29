@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.101.0 (2026-12-29)
+
+### Features
+
+- **agent**: Tell ow how long each shell call may run
+  ([#140](https://github.com/brianporeilly/burst-harness/pull/140),
+  [`498c339`](https://github.com/brianporeilly/burst-harness/commit/498c3394b213b72318b687105a92983916161c35))
+
+
 ## v0.100.1 (2026-12-29)
 
 ### Bug Fixes
