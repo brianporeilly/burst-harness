@@ -114,7 +114,9 @@ the rest of its filesystem stays read-only, so Codex's shell does not run with f
 Codex refreshes the access token in that home, and the refreshed file is
 copied back before the run finishes. Codex rotates the refresh token, so runs using
 one ChatGPT login are serialized (tasks, jobs, `ask` and chat, including
-burst pods sharing the state volume); API-key runs remain concurrent. A
+burst pods sharing the state volume); API-key runs remain concurrent. In the
+orchestrator, a task, review or job that needs the login waits for it in the queue,
+without holding a task slot or using up its own time. A
 login belongs to one driver or orchestrator: sign in separately on another
 one rather than copying `auth.json`.
 
@@ -347,8 +349,8 @@ to review with.
 **A review of an open PR.** `harness review SLUG --pr URL` reviews a task's
 open PR with a fresh context, read-only, on its branch, and posts it on the PR
 from the driver. Nothing is committed or pushed. The reviewer is Claude Code
-(`--engine claude-code`, with `--model` or its default) or a profile
-(`--by NAME`). It gets the same brief as the review before a PR, about the PR,
+or Codex (`--engine claude-code` or `codex`, with `--model` or its default), or a
+profile (`--by NAME`). It gets the same brief as the review before a PR, about the PR,
 plus what was said on the PR before (its own earlier reviews and the author's
 answers, to check first). Each finding is **blocking** (an Accept item unmet or
 untested, a bug, a broken rule of the plan, work from a later milestone) or a
@@ -356,6 +358,14 @@ untested, a bug, a broken rule of the plan, work from a later milestone) or a
 request changes when something is. Its limits are `pr_review_max_minutes`
 (default 30) and `pr_review_max_calls` (default 60). A profile whose model
 call fails (unreachable, out of credit) fails the review and posts nothing.
+
+**Codex as the reviewer** uses the Codex tasks' API key or ChatGPT login, on a
+permissions profile that starts from Codex's own `:read-only`: its commands can
+read the repo and use the sandbox's network, but can't write anywhere (`/tmp`
+included) or read the login. `--effort` sets its reasoning effort. Its last
+message is the review; a run that fails or is stopped at its time limit posts
+nothing. Codex reports no count of its model calls, so `pr_review_max_calls`
+doesn't apply and `--max-calls` is refused. Its metrics are a Codex task's.
 
 It's posted as a review by the forge's **reviewer**, another user than the one
 opening PRs (a forge doesn't let a PR's author approve it):
@@ -368,13 +378,14 @@ reads it as review, to address or answer. `HARNESS_RESULT` has
 `state: "reviewed"` and `said` with `review`, `by`, `verdict` (`approve`,
 `request_changes`, or `comment` when it gave none), and `posted` (the review) or
 `comment`. In the orchestrator, a task with an open PR has a **Review**
-control (`POST /api/tasks/SLUG/review`, with `{"model": ...}` or
-`{"profile": ...}`). The review runs in a fresh sandbox, shows as a burst of
+control (`POST /api/tasks/SLUG/review`, with `{"model": ...}`,
+`{"engine": "codex", "model": ...}` or `{"profile": ...}`). The review runs in a fresh sandbox, shows as a burst of
 its own with its findings, verdict and a link to the review, and leaves the task's
-state as it was. A Claude Code reviewer can also be given `"effort"` (`low`,
-`medium`, `high`, `xhigh` or `max`), passed on as `claude --effort`. This works
+state as it was. A Claude Code or Codex reviewer can also be given `"effort"` (`low`,
+`medium`, `high`, `xhigh` or `max`), passed on as `claude --effort` or Codex's
+`model_reasoning_effort`. This works
 in a review, in `auto_review` and in a replay. It doesn't use the task's own
-effort, and with no `effort`, Claude Code uses its default. `effort` is refused
+effort, and with no `effort`, the engine uses its default. `effort` is refused
 with `"profile"`, because a profile has its own settings. The burst's `review`
 records it, and `said.by` names it, e.g. `Claude Code (claude-sonnet-5-6,
 effort high)`.
@@ -389,8 +400,8 @@ gets the brief a PR's review gets, word for word, but none of what was said on
 the PR (which would include the review being replayed). Nothing is posted:
 `said` has the findings, the verdict, and `replay` (`base`, `head`, `pr`), and
 a profile's numbers are in `delegated`, as for any review. In the orchestrator,
-`POST /api/tasks/SLUG/replay` with `{"base", "head"}`, `{"profile": ...}` or
-`{"model": ...}`, and `"pr"` if you want it named, replays one in the task's
+`POST /api/tasks/SLUG/replay` with `{"base", "head"}`, `{"profile": ...}`,
+`{"model": ...}` or `{"engine": "codex", "model": ...}`, and `"pr"` if you want it named, replays one in the task's
 repo, with its credentials and pool, for any task that isn't running, its PR
 merged or not. A replay gets no reviewer token, takes no part in the review
 loop, isn't told in Slack, and leaves the task as it was. It shows as a burst
@@ -422,8 +433,8 @@ are issue comments. In the branch's protection, ask for one approval, limited
 to an allowlist with the reviewer (and you) on it; block merging on a review
 asking for changes; and dismiss stale approvals when commits are pushed.
 
-**The review loop.** A task with `auto_review` (`{"model": ...}` or
-`{"profile": ...}`, and `max_cycles`, default 3; the task form's "Review each
+**The review loop.** A task with `auto_review` (`{"model": ...}`,
+`{"engine": "codex", "model": ...}` or `{"profile": ...}`, and `max_cycles`, default 3; the task form's "Review each
 PR", or `POST /api/tasks/SLUG/auto-review` with `{"on": true, ...}`) has each
 PR it opens or updates reviewed, as the Review control does. When the reviewer
 asks for changes, the task carries on by itself: the next burst gets the

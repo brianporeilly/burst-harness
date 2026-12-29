@@ -676,4 +676,5 @@ def _loop_line(record: dict[str, Any]) -> str:
 
 def _reviewer(review: dict[str, Any]) -> str:
     """Who a review is by, as asked for (tasks.TaskRunner.review)."""
-    return review.get("profile") or (f"Claude Code ({review['model']})" if review.get("model") else "Claude Code")
+    name = "Codex" if review.get("engine") == "codex" else "Claude Code"
+    return review.get("profile") or (f"{name} ({review['model']})" if review.get("model") else name)

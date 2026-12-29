@@ -24,7 +24,7 @@ MIN_CODEX_VERSION = (0, 174, 0)  # auth.json-protecting permission profiles
 
 
 def mcp_config(cfg: HarnessConfig, protected: str | tuple[str, ...] = (), network: bool = False,
-               writable: tuple[str, ...] = ()) -> str:
+               writable: tuple[str, ...] = (), read_only: bool = False) -> str:
     """The target's MCP servers, plus the permissions of a subscription run.
 
     Codex reads auth.json in its own process, outside its shell sandbox. A
@@ -33,7 +33,8 @@ def mcp_config(cfg: HarnessConfig, protected: str | tuple[str, ...] = (), networ
     home directory read-only, so `writable` names what the agent's commands
     must still write: the repo's git directory (to commit) and, in a container,
     its home (tools' caches). A denied path wins over a writable one around it.
-    API-key runs need no such profile.
+    API-key runs need no such profile. `read_only` (a review): the profile starts from Codex's
+    read-only one, so its commands write nowhere, /tmp included.
     """
     keys = mcp.direct(cfg)
     lines = []
@@ -41,7 +42,7 @@ def mcp_config(cfg: HarnessConfig, protected: str | tuple[str, ...] = (), networ
     if any(denied):
         lines += ["default_permissions = \"burst\"",
                   "[permissions.burst]",
-                  'extends = ":workspace"',
+                  f'extends = "{":read-only" if read_only else ":workspace"}"',
                   "[permissions.burst.filesystem]"]
         lines += [f"{json.dumps(path)} = \"write\"" for path in writable]
         lines += [f"{json.dumps(path)} = \"deny\"" for path in denied if path]
@@ -74,6 +75,9 @@ def model_label(ctx: HarnessContext) -> str:
 class CodexProcess:
     """A run's credentials, process, and streamed events."""
 
+    read_only = False  # CodexReview's: a permissions profile that writes nowhere, whatever the auth
+    said = ""  # Codex's last message
+
     def __init__(self, ctx: HarnessContext) -> None:
         if not isinstance(ctx.target, SubprocessTarget):
             raise CodexError(f"Codex cannot run in {ctx.target.describe()}.")
@@ -103,7 +107,7 @@ class CodexProcess:
         except codex_auth.CodexAuthError as err:
             raise CodexError(str(err)) from err
         self.subscription = self.auth_mode == "chatgpt"
-        self._guard_auth = self.subscription
+        self._guard_auth = self.subscription or self.read_only  # a permissions profile, not --sandbox
         self.key = ""
         self._auth_lock = None
         self._auth_uploaded = False
@@ -160,9 +164,11 @@ class CodexProcess:
         # None for a job or `ask` without a repo.
         found = self.target.run_shell("git rev-parse --path-format=absolute --git-common-dir", check=False)
         self.git_dir = found.stdout.strip() if found.returncode == 0 else ""
-        if not self.subscription:
+        if not self.subscription and not self.read_only:
             return mcp_config(cfg)
         denied = (self.dir, str(codex_auth.home(cfg))) if isinstance(self.target, LocalTarget) else (self.dir,)
+        if self.read_only:
+            return mcp_config(cfg, denied, network=True, read_only=True)
         writable = (self.git_dir,) if self.git_dir else ()
         if not self.local:
             home = self.target.run_shell('printf %s "$HOME"', check=False, cwd="/").stdout.strip()
@@ -224,7 +230,8 @@ class CodexProcess:
             case "item.completed":
                 item = event.get("item") or {}
                 if item.get("type") == "agent_message":
-                    print(item.get("text", ""), flush=True)
+                    self.said = item.get("text") or ""
+                    print(self.said, flush=True)
                 elif item.get("type") in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
                     self.tools += 1
                     self.errors += int(item.get("status") == "failed" or bool(item.get("exit_code")))
@@ -328,6 +335,20 @@ class CodexProcess:
         return {"tool_calls": self.tools, "tool_errors": self.errors, "codex_turns": self.turns,
                 "tokens": {"input": self.usage.get("input_tokens"), "output": self.usage.get("output_tokens"),
                            "cache_read": self.usage.get("cached_input_tokens"), "cache_write": None}}
+
+
+class CodexReview(CodexProcess):
+    """One read-only `codex exec` for a review of an open PR (review.of_pr): its last message is the review."""
+
+    read_only = True
+
+    def ask(self, prompt: str) -> str:
+        """Codex's reply. A CodexError when it did not finish: what it said last is then no review."""
+        if not self.run(prompt):
+            raise CodexError(budget.of(self.ctx).reason or "Codex ended without finishing its reply")
+        if not self.said.strip():
+            raise CodexError("Codex gave no reply")
+        return self.said.strip()
 
 
 class CodexTask(CodexProcess, TaskOutcome):

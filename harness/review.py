@@ -28,8 +28,7 @@ NOTHING = "NO FINDINGS"
 BRIEF = """Review this change before it becomes a pull request. You are read-only: change nothing.
 
 {checked}Don't build the project, run long commands or write scratch programs: read the diff and the code \
-around it, and look things up in the sources. You have about {minutes} minutes and {calls} model calls; you will \
-be told when you are nearly out, and should then report what you have.
+around it, and look things up in the sources. {limits}
 
 {ask}
 
@@ -43,6 +42,10 @@ Files changed (git status --short):
 <diff against {base}>
 {diff}
 </diff>"""
+LIMITS = ("You have about {minutes} minutes and {calls} model calls; you will be told when you are nearly out, and should "
+          "then report what you have.")
+# Codex's: it counts no model calls, and nothing can be said to it while it works.
+TIME_LIMIT = "You have about {minutes} minutes and are stopped then, with nothing kept: report well before."
 ASK = """Look for bugs, requirements in the task's record (below) the change misses, Accept items ticked as met that \
 the change doesn't back up, behaviour it adds or changes that no documentation describes, claims the work doesn't back up, and \
 risky or unrelated changes. Report the findings that matter, most serious first, each with where (file:line) \
@@ -97,7 +100,9 @@ def _brief(ctx: Any, *, ask: str = "", exclude: tuple[str, ...] = ()) -> str:
     status = git.run(target, "status", "--short", *paths, check=False) or "(none)"
     if exclude:
         status += LEFT_OUT.format(paths=", ".join(exclude))
-    return BRIEF.format(checked=checked, minutes=cfg.review_max_minutes, calls=cfg.review_max_calls,
+    limits = (LIMITS if cfg.review_max_calls else TIME_LIMIT).format(minutes=cfg.review_max_minutes,
+                                                                     calls=cfg.review_max_calls)
+    return BRIEF.format(checked=checked, limits=limits,
                         ask=ask or ASK.format(nothing=NOTHING), doc=doc.strip() or "(none)", status=status,
                         base=base, diff=diff or "(empty)")
 
@@ -215,7 +220,7 @@ def pr_brief(ctx: Any, pr: str, earlier: list[dict[str, str]] | None = None, *, 
 
 def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False, instructions: str = "",
           exclude: tuple[str, ...] = ()) -> tuple[str, str]:
-    """Review an open PR: profile `by` (read-only, as a delegate), or with none, the run's Claude Code. Its
+    """Review an open PR: profile `by` (read-only, as a delegate), or with none, the run's Claude Code or Codex. Its
     findings, and who gave them. A `replay` (cli.cmd_review) has the same brief but nothing of what was said on
     the PR, which may include the review being replayed; `pr`, if given, is only named. `instructions`, a
     replay's own, take the place of what to look for and PR_SYSTEM's form; `exclude` leaves paths out of the
@@ -226,6 +231,9 @@ def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False, instructions
             earlier = git.feedback(pr, ctx.cfg)
         except git.GitError as err:
             print(f"! Could not read what was said on {pr} before: {err}", file=sys.stderr)
+    codex = not by and ctx.cfg.engine == "codex"
+    if codex:  # it reports no count of its model calls to hold it to
+        ctx.cfg = replace(ctx.cfg, max_model_calls=0, review_max_calls=0)
     asked = ASKED.format(instructions=instructions.strip()) if instructions.strip() else ""
     brief = pr_brief(ctx, pr, earlier, ask=asked, exclude=exclude)
     system = REPLAY_SYSTEM if asked else PR_SYSTEM
@@ -234,10 +242,12 @@ def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False, instructions
         if findings.startswith((f"{by} failed:", f"{by} stopped:")):  # its model unreachable, out of credit...
             raise ValueError(f"The review failed, and nothing was posted: {findings}")
         return findings, by
+    if codex:
+        return _codex(ctx, pr, brief + "\n\n" + system)
     from .claude_code import ClaudeCodeEngine
 
     if ctx.cfg.engine != "claude-code":
-        raise ValueError("A review needs a profile (--by), or engine=claude-code.")
+        raise ValueError("A review needs a profile (--by), or engine=claude-code or codex.")
     engine = ClaudeCodeEngine(ctx)
     shown = ", ".join([*([ctx.cfg.model_id] if ctx.cfg.model_id else []),
                        *([f"effort {ctx.cfg.claude_effort}"] if ctx.cfg.claude_effort else [])])
@@ -251,6 +261,26 @@ def of_pr(ctx: Any, pr: str, by: str = "", *, replay: bool = False, instructions
     finally:
         engine.cleanup()
     return findings, name
+
+
+def _codex(ctx: Any, pr: str, brief: str) -> tuple[str, str]:
+    """of_pr by Codex: its findings, and its name with the model and effort it ran with."""
+    from .codex import CodexError, CodexReview, named_model
+
+    cfg = ctx.cfg
+    try:
+        engine = CodexReview(ctx)
+        print(f"\nReviewing {pr} with Codex (at most {cfg.max_burst_minutes} minutes).", flush=True)
+        try:
+            engine.prepare()
+            findings = engine.ask(brief)
+        finally:
+            engine.cleanup()
+    except CodexError as err:
+        raise ValueError(f"The review failed, and nothing was posted: {err}") from err
+    shown = ", ".join([*([model] if (model := named_model(cfg) or ctx.engine_model) else []),
+                       *([f"effort {cfg.effort}"] if cfg.effort else [])])
+    return findings, f"Codex ({shown})" if shown else "Codex"
 
 
 def verdict(findings: str) -> tuple[str, str]:

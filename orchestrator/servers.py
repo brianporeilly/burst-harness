@@ -14,6 +14,9 @@ something that starts later can still overlap it.
 A run whose config names its model (model_id) also waits while the server serves another: a server switched to
 some other model for a while (a benchmark of a smaller one) would otherwise answer the run with that. This is
 asked whether or not runs wait for idle, from the server's /v1/models, and only as a run starts.
+
+Codex's ChatGPT login (CODEX_LOGIN) takes turns the same way: Codex changes its token as it runs, so one run at a
+time has it. A run would wait for it by itself (codex_auth.hold), but in a slot, and on its own time.
 """
 
 from __future__ import annotations
@@ -25,10 +28,11 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from harness import agents, models
+from harness import agents, codex_auth, models
 from harness.config import HarnessConfig
 
 HEALTH_TIMEOUT = 5
+CODEX_LOGIN = "Codex's ChatGPT login"
 
 
 def servers_for(cfg: HarnessConfig) -> list[str]:
@@ -47,7 +51,7 @@ def models_for(cfg: HarnessConfig) -> dict[str, str]:
             + [agents.as_profile(cfg, name) for name in names]
     except (agents.AgentsError, KeyError):
         configs = [cfg] if cfg.engine == "strands" and not cfg.agent else []  # the run reports a bad profile itself
-    found: dict[str, str] = {}
+    found: dict[str, str] = {CODEX_LOGIN: ""} if cfg.engine == "codex" and codex_auth.is_subscription(cfg) else {}
     for each in configs:
         if each.provider == "llamacpp":
             parts = urlsplit(models.llamacpp_url(each))
@@ -117,7 +121,7 @@ class ModelServers:
                     if served is not None and _name(model) not in served:
                         return f"{server} is serving {', '.join(served) or 'no model'}, not {_name(model)}"
             for server in servers if self.wait_for_idle else ():
-                if server not in self.held and (busy := (self.busy or busy_slots)(server)):
+                if server not in self.held and server != CODEX_LOGIN and (busy := (self.busy or busy_slots)(server)):
                     return f"{server} is busy ({busy} slot{'s' if busy > 1 else ''} processing)"
             for server in servers:
                 self.held[server] = holder

@@ -58,7 +58,7 @@ same while it is still looking. The task then says so (`attention`), or, having 
 a burst for that alone (harness `run --fix-conflict`): the base is merged in, and the model runs only when
 something has to be resolved. CONFLICT_FIXES of those a round, counted again when a person continues the task.
 
-A task can opt in to a review loop (`auto_review`: a reviewer, Claude Code with a model or a profile, and how
+A task can opt in to a review loop (`auto_review`: a reviewer, Claude Code or Codex with a model, or a profile, and how
 many times its findings may be fixed, `max_cycles`). When a burst ends in a PR, a review of it is queued (as the
 Review button does: harness review, posted as the forge's reviewer). When the reviewer asks for changes, the
 task carries on by itself, the review in its next burst's prompt, and that burst's PR is reviewed again. When it
@@ -108,7 +108,7 @@ from .mcp_servers import McpServersError, McpServerStore
 from .profiles import ProfilesError, ProfileStore, check, names_given
 from .runners import RunnerStore, RunnersError
 from .task_settings import MODEL_CHARS, TaskSettings
-from .servers import ModelServers, models_for
+from .servers import CODEX_LOGIN, ModelServers, models_for
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 SHA = re.compile(r"[0-9a-fA-F]{7,40}")  # a commit's id, as a replay names its base and head
@@ -271,7 +271,8 @@ class TaskRunner:
         if record.get("state") != "queued":
             return ""
         if record.get("server_wait"):
-            return f"its model server: {record['server_wait']}"
+            why = record["server_wait"]
+            return why if why.startswith(CODEX_LOGIN) else f"its model server: {why}"
         running = sorted(self.running)
         if mine := self._token_full(record):
             return (f"its token: {_counted(record)['name']} runs {_counted(record)['max_tasks']} at a time, and "
@@ -478,8 +479,8 @@ class TaskRunner:
             raise TasksError(str(err)) from err
 
     def review(self, slug: str, raw: dict[str, Any], *, user: str = "") -> dict[str, Any]:
-        """Queue a review of the task's open PR (harness review): by Claude Code, with `model` or its own default,
-        or by `profile`. A fresh context, read-only on the PR's branch; its findings are a comment on the PR, which
+        """Queue a review of the task's open PR (harness review): by Claude Code, or Codex (`engine`), with `model`
+        or its own default, or by `profile`. A fresh context, read-only on the PR's branch; its findings are a comment on the PR, which
         the task's next burst reads. The task is as it was afterwards."""
         spec = self._reviewer(raw)
         self.check_pr(slug, 0, auto=False)  # merged or closed since it was last looked at?
@@ -514,6 +515,8 @@ class TaskRunner:
         if pr and (len(pr) > 300 or not re.fullmatch(r"https?://\S+", pr)):
             raise TasksError("pr is the PR's URL, or nothing.")
         replay.update(_replay_brief(raw))
+        if spec.get("engine") == "codex" and replay.get("max_calls"):
+            raise TasksError("Codex reports no count of its model calls: limit its review with max_minutes.")
         with self.lock:
             record = self._read(slug)
             if not record.get("repo"):
@@ -591,29 +594,37 @@ class TaskRunner:
                            "agent": name}
 
     def _reviewer(self, raw: dict[str, Any]) -> dict[str, str]:
-        """Who reviews: {"profile": NAME}, or {"model": ID} (Claude Code; "" for its default), with Claude Code's
-        `effort` (`claude --effort`) when given."""
+        """Who reviews: {"profile": NAME}, or {"model": ID} ("" for the engine's default) with its `effort` when
+        given: Claude Code, or Codex with {"engine": "codex"}."""
+        engine = str(raw.get("engine") or "claude-code").strip()
+        if engine not in ("claude-code", "codex"):
+            raise TasksError("A review's engine is claude-code or codex (or give a profile).")
         profile = str(raw.get("profile") or "").strip()
         model = str(raw.get("model") or "").strip()
         effort = str(raw.get("effort") or "").strip()
         if profile and model:
             raise TasksError("Give a profile or a model, not both.")
+        if profile and engine == "codex":
+            raise TasksError("Give a profile or engine codex, not both.")
         if effort and profile:
-            raise TasksError("effort is Claude Code's: a profile's reviews use the profile's own settings.")
+            raise TasksError("effort is Claude Code's or Codex's: a profile's reviews use the profile's own settings.")
         if effort and effort not in EFFORTS:
             raise TasksError(f"effort is one of {', '.join(EFFORTS)}.")
         if model and (len(model) > MODEL_CHARS or any(c.isspace() for c in model)):
             raise TasksError("model is a model's id, such as claude-sonnet-5-6.")
         if profile and profile not in self._known_profiles():
             raise TasksError(f"No profile named {profile}.")
-        return {"profile": profile} if profile else {"model": model, **({"effort": effort} if effort else {})}
+        if profile:
+            return {"profile": profile}
+        return {**({"engine": "codex"} if engine == "codex" else {}), "model": model,
+                **({"effort": effort} if effort else {})}
 
     def _auto_review(self, raw: Any) -> dict[str, Any] | None:
         """A task's review loop as asked for: None (off), or its reviewer and max_cycles."""
         if not raw:
             return None
         if not isinstance(raw, dict):
-            raise TasksError("auto_review is {model (and effort) or profile, max_cycles}, or nothing.")
+            raise TasksError("auto_review is {model (and effort, engine) or profile, max_cycles}, or nothing.")
         try:
             given = raw.get("max_cycles")
             cycles = AUTO_REVIEW_CYCLES if given in (None, "") else int(given)
@@ -1065,7 +1076,7 @@ class TaskRunner:
 
     def _argv(self, record: dict[str, Any]) -> list[str]:
         review = record.get("review")
-        engine = ("strands" if review.get("profile") else "claude-code") if review else record["engine"]
+        engine = _review_engine(review) if review else record["engine"]
         argv = [sys.executable, "-m", "harness", "--engine", engine, "--claim-ttl", str(self.claim_ttl)]
         if record.get("pool"):
             argv += ["--pool", record["pool"]]  # its reviews too: a reviewer may run the tests, on the same toolchain
@@ -1140,10 +1151,11 @@ class TaskRunner:
         """The orchestrator's settings with the task's model on top: what its burst runs with, for what
         it is granted (a provider plugin's credentials go to the tasks that use it)."""
         cfg = replace(self.base, **self._chosen(record))
-        if record.get("engine") == "codex":
+        if review := record.get("review"):
+            if not review.get("profile"):
+                cfg = replace(cfg, engine=_review_engine(review))  # no model server of the task's to wait for
+        if record.get("engine") == "codex" and not (review and not review.get("profile")):
             cfg = replace(cfg, engine="codex")
-        if (review := record.get("review")) and not review.get("profile"):
-            cfg = replace(cfg, engine="claude-code")  # Claude Code's review: no model server of the task's to wait for
         if record.get("runner"):
             cfg = replace(cfg, runners=self._runner_entries(), runner=record["runner"])  # its SSH key
         if self.profiles is not None:
@@ -1158,13 +1170,14 @@ class TaskRunner:
 
     def _models(self, record: dict[str, Any]) -> dict[str, str]:
         """The model servers a burst calls, each with the model it asks for (servers.models_for), which it takes
-        turns on. A review calls its reviewer alone: a profile, and whoever that profile delegates to, or Claude
-        Code, none. Not the orchestrator's own model, nor the profiles the task delegates to."""
+        turns on. A review calls its reviewer alone: a profile, and whoever that profile delegates to, Codex
+        (its login), or Claude Code, none. Not the orchestrator's own model, nor the profiles the task delegates to."""
         review = record.get("review")
         if not review:
             return models_for(self._config(record))
         if not review.get("profile"):
-            return {}
+            return models_for(replace(self._config(record), agent="", router="", delegate_to=(), review_with="",
+                                      fallback_to=""))
         alone = replace(self._config(record), engine="strands", agent="", router="", delegate_to=(), review_with="",
                         fallback_to="")
         try:
@@ -1456,6 +1469,11 @@ def _result(output: Path, prefix: str = RESULT, *, start: int = 0) -> dict[str, 
             except ValueError:
                 return {}
     return {}
+
+
+def _review_engine(review: dict[str, Any]) -> str:
+    """The engine a review runs on (_reviewer's): Strands for a profile, else Claude Code or Codex."""
+    return "strands" if review.get("profile") else review.get("engine") or "claude-code"
 
 
 def _replay_brief(raw: dict[str, Any]) -> dict[str, Any]:
