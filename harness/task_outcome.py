@@ -23,7 +23,8 @@ When you stop, write {outcome} -- a JSON object in exactly one of these shapes -
   {{"state": "pause", "summary": "what was accomplished", "next_step": "the single next step", "questions": "optional: what a human must decide"}}  -- mid-flight, or blocked on a decision.
   {{"state": "abandon", "reason": "why"}}  -- the task should not continue.
 If unsure which applies, pause. You may commit as you go; anything left uncommitted is committed for you.
-Your session ends when your turn does, and any background job with it: don't end a turn to wait on one. Run builds and tests in the foreground, or wait for a background one to finish before you end your turn."""
+Your session ends when your turn does, and any background job with it: don't end a turn to wait on one. Run builds and tests in the foreground, or wait for a background one to finish before you end your turn.
+To wait for a background command, use its process ID, saved as you start it (`COMMAND & echo $! > /tmp/build.pid`): `tail --pid=$(cat /tmp/build.pid) -f /dev/null` returns when it ends. Don't loop on `pgrep -f` or `ps | grep` with the command's name: the loop's own command line has that name in it too, so it finds itself and never ends."""
 
 # The setup round (setup_round.py): the plan is what this round writes.
 SETUP_RECORD = """Task document: none. This round sets the repo up as a project: your first prompt says what to write, and in what layout. Write no product code: the next rounds build it. Run the harness's plan check, `python3 {tool} check` from the repo, until it passes: finishing runs it too, and is refused until it does."""

@@ -2,7 +2,9 @@
 
 import json
 import os
+import re
 import stat
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -105,6 +107,25 @@ def test_pause_outcome_commits_and_pushes(origin, tmp_path, monkeypatch, fake_cl
     assert "attribution" not in settings  # Claude Code's own, unless claude_attribution is false
     assert "burst-harness" in argv[argv.index("--append-system-prompt") + 1]
     assert not any("dangerously" in a or "bypass" in a.lower() for a in argv)
+
+
+def test_the_way_to_wait_it_is_told_ends_with_the_command(origin, tmp_path, monkeypatch, fake_claude):
+    """Its instructions' way to wait for a background command, run as written: from another shell call, as Claude
+    Code's are, it returns once the command has ended, and not before."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pause")
+    _start(_ctx(origin, tmp_path))
+    (argv,) = fake_claude()
+    advice = next(line for line in argv[argv.index("--append-system-prompt") + 1].splitlines()
+                  if line.startswith("To wait for a background command"))
+    assert "Don't loop on `pgrep -f`" in advice
+    begin, wait = (command.replace("/tmp/build.pid", str(tmp_path / "build.pid"))
+                   for command in re.findall(r"`([^`]*build\.pid[^`]*)`", advice))
+    done = tmp_path / "done"
+    subprocess.run(["sh", "-c", begin.replace("COMMAND", f"(sleep 1; touch {done}) >/dev/null 2>&1")],
+                   check=True, timeout=20)
+    assert not done.exists()
+    subprocess.run(["sh", "-c", wait], check=True, timeout=20)
+    assert done.exists()
 
 
 def test_claude_attribution_false_leaves_it_out_of_commits_and_prs(origin, tmp_path, monkeypatch, fake_claude):
