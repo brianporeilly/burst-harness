@@ -343,6 +343,7 @@ class Record:
         self.decisions: list[dict[str, Any]] = []  # {action, code, command, next}
         self.set_aside: list[str] = []  # the codes of suggestions set aside for the call's own long timeout
         self.timeouts: list[float] = []
+        self.capped: list[float] = []  # the seconds asked for by each call cut to shell_timeout_max
         self.left_running: list[dict[str, Any]] = []
 
     @classmethod

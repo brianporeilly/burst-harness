@@ -56,7 +56,7 @@ How to work:
 - Keep it current with update_task_doc as you go. Done is outcomes, not narrative. Decisions is why. Open questions is what you need a human to settle.
 - The document is size-capped. If a write is rejected, summarise rather than append.
 - Use handoff_to_user to ask a question mid-task; you will be resumed with the answer.
-- The shell stops a command after {shell_timeout} seconds unless you pass a longer `timeout` (in seconds): give a build or a test run as long as it needs, rather than backgrounding it.
+- {shell_limit}
 
 End every session in exactly one terminal state:
 - finish_with_pr — the work is reviewable.
@@ -83,7 +83,7 @@ How to work:
 - If the work shows the plan is wrong (an item that can't be met as written, a milestone too big for one PR, a step it missed), change it with amend_plan and say why. The reviewer sees every change first.
 - Don't restate the situation in your replies: say only what is new.
 - Use handoff_to_user to ask a question mid-task; you will be resumed with the answer.
-- The shell stops a command after {shell_timeout} seconds unless you pass a longer `timeout` (in seconds): give a build or a test run as long as it needs, rather than backgrounding it.
+- {shell_limit}
 
 End every session in exactly one terminal state:
 - finish_with_pr — the current milestone's Accept items are met and the work is reviewable.
@@ -580,7 +580,7 @@ def build_agent(ctx: HarnessContext) -> tuple[Agent, SnapshotSessionManager]:
             remote=cfg.remote,
             base=cfg.base_branch,
             doc=doc_rel,
-            shell_timeout=cfg.shell_timeout,
+            shell_limit=ow_hook.shell_limit(cfg, advice=not ctx.setup_round),
         ) + _limits(target, sees) + ow_hook.note(cfg) + rules + steering.docs_note(cfg, target) + (LEAD_PROMPT.format(roster=agents.roster(cfg, cfg.delegate_to)) if delegate else ""),
         tools=[*exec_tools, handoff_to_user, *make_tools(ctx), *mcp.clients(cfg), *([delegate] if delegate else []),
                *([images.view_image_tool(target)] if sees else [])],

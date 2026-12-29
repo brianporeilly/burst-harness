@@ -296,6 +296,60 @@ def test_claude_codes_hook_and_note_take_the_bash_default_the_target_gives_it(en
     off.rules(), off.hook_settings()
     assert not any("BASH_DEFAULT_TIMEOUT_MS" in command for command, _ in target.calls)  # off: never asked
 
+
+def test_claude_codes_bash_calls_are_capped_and_the_ones_that_asked_for_more_counted():
+    from harness.claude_code import ClaudeCodeEngine
+    from harness.context import HarnessContext
+
+    def engine(**settings):
+        ctx = HarnessContext(target=FakeTarget(repo="/workspace/repo"), slug="t", branch="harness/t", state_key="",
+                             cfg=HarnessConfig(engine="claude-code", **settings))
+        found = ClaudeCodeEngine(ctx)
+        found.prepare()
+        return found, ctx
+
+    capped, ctx = engine(shell_timeout_max=600, ow_hook="refuse")
+    settings = json.loads(capped.hook_settings())
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "120000", "BASH_MAX_TIMEOUT_MS": "600000"}
+    assert "(120s unless you give it one, at most 600s)" in capped.rules()
+    for given in ({"timeout": 1_200_000}, {"timeout": 600_000}, {}, {"timeout": 1_200_000, "run_in_background": True}):
+        capped._on_line(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "make", **given}}]}}))
+    assert ow_hook.numbers(ctx, timeouts_known=False, capped_known=True)["shell_timeout_capped"] \
+        == {"max": 600, "count": 1, "asked": [1200.0]}
+
+    low, _ = engine(shell_timeout=900, shell_timeout_max=60, ow_hook="refuse")  # the default is capped too
+    settings = json.loads(low.hook_settings())
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "60000"}
+    assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"].endswith("--shell-timeout 60")
+
+
+# --- the prompt's text ---------------------------------------------------------------------------------------------
+
+
+def test_ow_note_replaces_the_paragraph_or_leaves_it_out(monkeypatch):
+    own = "Run builds and tests with `ow run --wait -- COMMAND`. {as it is}"
+    assert ow_hook.note(HarnessConfig(ow_hook="prompt", ow_note=own)) == f"\n\n{own}"
+    assert ow_hook.note(HarnessConfig(ow_note=own)) == ""  # off: nothing is said of ow
+    assert "outwait (`ow`) is installed" in ow_hook.note(HarnessConfig(ow_hook="prompt"))
+    monkeypatch.setenv("HARNESS_OW_NOTE", "")  # set, and empty
+    monkeypatch.setenv("HARNESS_OW_HOOK", "prompt")
+    cfg = HarnessConfig()._merge(HarnessConfig()._env_values(), source="environment")
+    assert cfg.ow_note == "" and ow_hook.note(cfg) == ""
+
+
+def test_the_prompts_line_about_the_shells_timeout_says_the_cap():
+    assert ow_hook.shell_limit(HarnessConfig()) == (
+        "The shell stops a command after 120 seconds unless you pass a longer `timeout` (in seconds): give a build or "
+        "a test run as long as it needs, rather than backgrounding it.")
+    assert ow_hook.shell_limit(HarnessConfig(), advice=False).endswith("longer `timeout` (in seconds).")
+    assert ow_hook.shell_limit(HarnessConfig(shell_timeout_max=600)) == (
+        "The shell stops a command after 120 seconds unless you pass a longer `timeout` (in seconds, at most 600).")
+    for timeout in (120, 900):
+        assert ow_hook.shell_limit(HarnessConfig(shell_timeout=timeout, shell_timeout_max=120)) == (
+            "The shell stops a command after 120 seconds, whatever `timeout` you pass.")
+
+
 # --- the Strands engine, a burst at a time -------------------------------------------------------------------------
 
 
@@ -379,6 +433,18 @@ def test_with_ow_hook_off_nothing_is_asked_and_a_shell_timeout_is_counted(
     assert fake_ow() == []  # never asked: no check, and no jobs looked for
 
 
+def test_a_strands_burst_cuts_the_models_timeout_to_the_cap_and_counts_it(
+        tmp_path, origin, fake_ow, monkeypatch, capsys):
+    monkeypatch.setenv("HARNESS_SHELL_TIMEOUT_MAX", "1")
+    script = [{"tool": "shell", "args": {"command": "sleep 5", "timeout": 300}},
+              {"tool": "shell", "args": {"command": "echo quick"}}, *PAUSE]
+    requests, result, _ = _burst(tmp_path, origin, "t1", script, capsys)
+    assert "stops a command after 1 seconds, whatever `timeout` you pass" in json.dumps(requests)
+    assert any("timed out after 1" in r for r in _results(requests))
+    assert result["metrics"]["shell_timeouts"] == {"count": 1, "seconds": 1.0}
+    assert result["metrics"]["shell_timeout_capped"] == {"max": 1, "count": 1, "asked": [300]}
+
+
 # --- the Strands adapter, alone --------------------------------------------------------------------------------------
 
 
@@ -438,6 +504,31 @@ def test_a_call_whose_own_waits_outlast_it_is_given_the_time_in_run_and_refused_
     assert type(refused).__name__ == "Deny" and "after 150s" in refused.reason
 
 
+def test_a_cap_holds_for_the_check_and_for_the_time_run_gives_a_call():
+    class Target:
+        def run_shell(self, command, check=True):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")  # ow has nothing to suggest
+
+    def ask(mode, timeout, most):
+        hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook=mode, shell_timeout_max=most), ow_policy.Record(mode))
+        event = SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1", "input": {
+            "command": "ow wait f --timeout 200s", "timeout": timeout}})
+        return hook, event, hook.before_tool_call(event)
+
+    hook, _, refused = ask("refuse", 300, 120)  # its 300s would have held the waits, the cap's 120s don't
+    assert type(refused).__name__ == "Deny" and "after 120s" in refused.reason and hook.record.capped == [300]
+    hook, event, action = ask("off", "300", 120)  # quoted: the shell would take it as the number
+    action.apply(event)
+    assert event.tool_use["input"]["timeout"] == 120 and hook.record.capped == [300]
+    hook, event, action = ask("run", 60, 230)  # lengthened, up to the cap
+    action.apply(event)
+    assert event.tool_use["input"]["timeout"] == 230 and "it was given 230s" in hook.advice["1"]
+    assert hook.record.capped == []
+    hook, event, action = ask("run", 300, 120)  # nothing to lengthen it by: told so instead
+    action.apply(event)
+    assert event.tool_use["input"]["timeout"] == 120 and "cut off after 120s" in hook.advice["1"]
+
+
 def test_claude_codes_hook_checks_waits_against_the_calls_timeout_but_not_in_the_background(tmp_path, fake_ow):
     log = tmp_path / "ow-log.jsonl"
     log.write_text("")
@@ -495,7 +586,7 @@ def test_jobs_left_running_are_not_looked_for_with_ow_hook_off_or_without_ow():
     without = SimpleNamespace(cfg=HarnessConfig(ow_hook="prompt"), target=Target(""), ow=None)
     ow_hook.stop_jobs(without)  # `command -v ow` failed: the shell printed nothing
     assert len(calls) == 1 and without.ow is None
-    assert ow_hook.numbers(without, timeouts_known=False) == {"ow": None, "shell_timeouts": None}
+    assert ow_hook.numbers(without, timeouts_known=False) == {"ow": None, "shell_timeouts": None, "shell_timeout_capped": None}
 
 
 def test_suggestions_are_set_aside_for_a_call_the_model_gave_a_long_timeout_of_its_own():

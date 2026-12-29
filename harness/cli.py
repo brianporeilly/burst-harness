@@ -521,7 +521,9 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
         "metrics": metrics.burst(ctx.lead_metrics, ctx.delegated, seconds=time.time() - ctx.started,
                                  fixups=ctx.fixups, handoffs=ctx.handoffs, checks=ctx.checks,
                                  setup=ctx.setup, review=ctx.review, criteria=criteria, records=ctx.records,
-                                 ow=ow_hook.numbers(ctx, timeouts_known=ctx.cfg.engine == "strands"),
+                                 ow=ow_hook.numbers(ctx, timeouts_known=ctx.cfg.engine == "strands",
+                                                    capped_known=ctx.cfg.engine == "strands"
+                                                    or ctx.cfg.engine == "claude-code" and ctx.lead_metrics is not None),
                                  sandbox=ctx.sandbox_usage),
         "config": metrics.config_label(ctx.cfg),
     }

@@ -1,16 +1,18 @@
-"""`ow_hook` and `shell_timeout` for the Strands engine, the prompt's paragraph about outwait, and the jobs a
-burst leaves running.
+"""`ow_hook`, `shell_timeout` and `shell_timeout_max` for the Strands engine, what the prompt says of
+the timeout and of outwait, and the jobs a burst leaves running.
 
 The modes and what is recorded are in ow_policy.py, which the Claude Code engine runs as its hook. Here:
 
 * OwHook, an intervention next to the git guardrails on every Strands agent (lead and delegates). Before a shell
-  call it gives it `shell_timeout` when the model set none, notes what the call did after the last decision,
+  call it gives it `shell_timeout` when the model set none, cuts a timeout over `shell_timeout_max` to it (metrics'
+  `shell_timeout_capped`), notes what the call did after the last decision,
   and asks the target's `ow suggest` about the line (in advise, refuse and run); a refusal is a Deny, advice is
   added to the call's result afterwards, and in run the line becomes ow's `line`, with time for its waits, and
   the result says what ran; an `ow run` of a command already running as a job waits on that job instead
   (ow_policy.duplicate). A call that ran out of time ("Execution timed out after N seconds") is
   counted in every mode, off included: metrics' `shell_timeouts`.
-* note(): the paragraph about ow for the system prompt, in every mode but off.
+* shell_limit(): the prompt's line about the shell's timeout.
+* note(): the paragraph about ow for the system prompt (`ow_note`), in every mode but off.
 * stop_jobs(): before the harness commits, in every mode but off, any ow job still running is recorded
   (metrics.ow.left_running) and stopped, so nothing goes on writing into the worktree.
 """
@@ -34,13 +36,44 @@ SHELLS = ("shell", "sandbox_shell")
 TIMED_OUT = re.compile(r"Execution timed out after ([\d.]+) seconds")
 LIVE = "starting,running,draining"
 
-NOTE = """outwait (`ow`) is installed, for commands that take a while. `ow run --name NAME --wait --timeout 100s -- COMMAND` runs a build or a test suite as a job: it waits up to the timeout and then returns while the job goes on, and it keeps the command's exit code and all of its output. `ow wait NAME --timeout 100s` waits for it again; `ow read NAME --max-bytes 0` prints all of its output, to filter with grep or tail (piping the command itself into a filter loses its exit code). For something ow didn't start, `ow wait --file FILE --until REGEX --timeout 100s` or `ow wait --pid PID --timeout 100s` replaces a sleep loop. Each shell call is cut off after its timeout ({timeout}s unless you give it one), and ow's waits only report if they end before that: the `--timeout` values in one call must add up to less than it (ow's own is 9 minutes when none is given). For longer, wait again in the next call: the job goes on. `ow --help` has the rest."""
+NOTE = """outwait (`ow`) is installed, for commands that take a while. `ow run --name NAME --wait --timeout 100s -- COMMAND` runs a build or a test suite as a job: it waits up to the timeout and then returns while the job goes on, and it keeps the command's exit code and all of its output. `ow wait NAME --timeout 100s` waits for it again; `ow read NAME --max-bytes 0` prints all of its output, to filter with grep or tail (piping the command itself into a filter loses its exit code). For something ow didn't start, `ow wait --file FILE --until REGEX --timeout 100s` or `ow wait --pid PID --timeout 100s` replaces a sleep loop. Each shell call is cut off after its timeout ({limit}), and ow's waits only report if they end before that: the `--timeout` values in one call must add up to less than it (ow's own is 9 minutes when none is given). For longer, wait again in the next call: the job goes on. `ow --help` has the rest."""
+
+
+def capped(cfg: Any, seconds: float) -> float:
+    """`seconds`, or shell_timeout_max when there is one and it is less."""
+    return min(seconds, cfg.shell_timeout_max) if cfg.shell_timeout_max > 0 else seconds
+
+
+def _number(value: Any) -> float | None:
+    """A timeout the model gave, in seconds, or None. A quoted number ("300") counts: the shell takes it as one."""
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+
+
+def shell_limit(cfg: Any, *, advice: bool = True) -> str:
+    """The prompt's line about how long a shell call may take. `advice`: and to give a build the time it needs,
+    which is left out under a cap, where it may not be able to."""
+    default, most = capped(cfg, cfg.shell_timeout), cfg.shell_timeout_max
+    if most > 0 and default >= most:
+        return f"The shell stops a command after {most} seconds, whatever `timeout` you pass."
+    text = f"The shell stops a command after {default} seconds unless you pass a longer `timeout` (in seconds"
+    if most > 0:
+        return f"{text}, at most {most})."
+    return text + ("): give a build or a test run as long as it needs, rather than backgrounding it." if advice else ").")
 
 
 def note(cfg: Any, timeout: int | None = None) -> str:
-    """The prompt's paragraph about ow, with its leading blank line; "" when ow_hook is off. `timeout`: the seconds
-    a shell call gets when it gives none, when that is not shell_timeout (Claude Code's Bash default)."""
-    return f"\n\n{NOTE.format(timeout=timeout or cfg.shell_timeout)}" if ow_policy.check_mode(cfg.ow_hook) != "off" else ""
+    """The prompt's paragraph about ow, with its leading blank line: ow_note, or NOTE; "" when ow_hook is off or
+    ow_note is empty. `timeout`: the seconds a shell call gets when it gives none, when that is not shell_timeout
+    (Claude Code's Bash default)."""
+    if ow_policy.check_mode(cfg.ow_hook) == "off" or not cfg.ow_note.strip():
+        return ""
+    if cfg.ow_note != "default":
+        return f"\n\n{cfg.ow_note}"
+    default, most = capped(cfg, timeout or cfg.shell_timeout), cfg.shell_timeout_max
+    limit = f"{default}s unless you give it one" + (f", at most {most}s" if most > 0 else "")
+    return f"\n\n{NOTE.format(limit=limit)}"
 
 
 def of(ctx: Any) -> ow_policy.Record:
@@ -50,25 +83,30 @@ def of(ctx: Any) -> ow_policy.Record:
     return ctx.ow
 
 
-def numbers(ctx: Any, *, timeouts_known: bool) -> dict[str, Any]:
-    """metrics' `ow` (None when off and nothing was left running) and `shell_timeouts` (None when the engine's
-    shell calls were not seen)."""
+def numbers(ctx: Any, *, timeouts_known: bool, capped_known: bool = False) -> dict[str, Any]:
+    """metrics' `ow` (None when off and nothing was left running), `shell_timeouts` (None when the engine's
+    shell calls were not seen) and `shell_timeout_capped` (None then too, by `capped_known`, or without a cap)."""
     record: ow_policy.Record | None = ctx.ow
     ow = record.numbers() if record is not None and (record.mode != "off" or record.left_running) else None
     timeouts = record.timeouts if record is not None else []
+    asked = record.capped if record is not None else []
+    most = ctx.cfg.shell_timeout_max
     return {"ow": ow,
+            "shell_timeout_capped": {"max": most, "count": len(asked), "asked": asked[:ow_policy.DECISIONS_KEPT]}
+            if capped_known and most > 0 else None,
             "shell_timeouts": {"count": len(timeouts), "seconds": round(sum(timeouts), 1)} if timeouts_known
             else None}
 
 
 class OwHook(InterventionHandler):
-    """shell_timeout, and ow_hook's check, on one Strands agent's shell calls."""
+    """shell_timeout, shell_timeout_max, and ow_hook's check, on one Strands agent's shell calls."""
 
     name = "harness:ow-hook"
 
     def __init__(self, target: ExecTarget, cfg: Any, record: ow_policy.Record) -> None:
         self.target = target
-        self.timeout = cfg.shell_timeout
+        self.cfg = cfg
+        self.timeout = capped(cfg, cfg.shell_timeout)
         self.record = record
         self.advice: dict[str, str] = {}  # toolUseId: the advice to add to its result
 
@@ -79,6 +117,10 @@ class OwHook(InterventionHandler):
     def _ask(self, shell: str) -> tuple[int, str]:
         result = self.target.run_shell(shell, check=False)
         return result.returncode, result.stdout
+
+    def _time_for(self, given: float, line: str) -> float:
+        """The seconds a call is given for the ow waits in its line: `given` at least, shell_timeout_max at most."""
+        return capped(self.cfg, max(given, ow_policy.line_timeout(line)))
 
     def before_tool_call(self, event: BeforeToolCallEvent, **kwargs: object) -> InterventionAction:
         use = event.tool_use or {}
@@ -92,28 +134,32 @@ class OwHook(InterventionHandler):
         changes: dict[str, Any] = {}
         if tool_input.get("timeout") is None and self.timeout != DEFAULT_SHELL_TIMEOUT:
             changes["timeout"] = self.timeout
+        own = _number(tool_input.get("timeout"))
+        if own is not None and (most := capped(self.cfg, own)) < own:
+            self.record.capped.append(own)
+            own = changes["timeout"] = most
         if self.record.mode in ow_policy.CHECKED:
-            given = tool_input.get("timeout") or changes.get("timeout") or DEFAULT_SHELL_TIMEOUT
+            given = changes.get("timeout") or own or DEFAULT_SHELL_TIMEOUT
             found, line = ow_policy.suggestions(self._ask, command)
-            own = tool_input.get("timeout")
-            own = own if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0 else None
             starts = ow_policy.STARTS_JOB.search(command) or self.record.mode == "run" and ow_policy.STARTS_JOB.search(line)
             now = ow_policy.running(self._ask) if starts else None
-            action, text = self.record.decide(command, found, line, ow_policy.over_timeout(command, given), own, now)
+            over = ow_policy.over_timeout(command, given)
+            action, text = self.record.decide(command, found, line, over, own, now)
             if action == "refused":
                 return Deny(reason=text)
             if action == "advised":
                 self.advice[str(use.get("toolUseId"))] = text
             if action == "rewritten":
                 # The line's waits (100s a build in ow's own): its call is given that long, at least.
-                changes |= {"command": text, "timeout": max(given, ow_policy.line_timeout(text))}
+                changes |= {"command": text, "timeout": self._time_for(given, text)}
                 self.advice[str(use.get("toolUseId"))] = ow_policy.ran_as(text)
             if action == "rewaited":
-                changes |= {"command": text, "timeout": max(given, ow_policy.line_timeout(text))}
+                changes |= {"command": text, "timeout": self._time_for(given, text)}
                 self.advice[str(use.get("toolUseId"))] = ow_policy.rewaited(self.record.decisions[-1]["job"], text)
             if action == "lengthened":
-                changes["timeout"] = max(given, ow_policy.line_timeout(command))
-                self.advice[str(use.get("toolUseId"))] = ow_policy.lengthened(changes["timeout"])
+                changes["timeout"] = self._time_for(given, command)
+                self.advice[str(use.get("toolUseId"))] = ow_policy.lengthened(changes["timeout"]) \
+                    if changes["timeout"] > given else ow_policy.advice([over])
         if not changes:
             return Proceed()
         return Transform(apply=lambda e: e.tool_use["input"].update(changes), reason=f"ow_hook: {sorted(changes)}")

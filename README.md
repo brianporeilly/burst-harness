@@ -631,7 +631,12 @@ call may run when the model gives no timeout of its own: the Strands shell's
 default, and Claude Code's Bash tool's. Left at 120, Claude Code keeps the
 Bash default its environment gives it (`BASH_DEFAULT_TIMEOUT_MS`: the sandbox
 images' is 30 minutes), and the prompt and the `ow_hook` check go by that. The
-prompt says the number. The sandbox
+prompt says the number. `shell_timeout_max` (0: none) is the most a call may run,
+whatever timeout the model gives it: a longer one is cut to it, the prompt says
+so, and `metrics.shell_timeout_capped` has how many were cut and the seconds
+each asked for. A `timeout 1200 make` in the command itself isn't seen. Claude
+Code moves a command that reaches its limit to the background, where the
+Strands shell stops it. The sandbox
 images carry outwait (`ow`), which runs a long command as a job that keeps its
 exit code and all its output. `ow_hook` is for measuring whether agents do
 better with it:
@@ -672,6 +677,9 @@ A shell call the model gave a timeout of its own, 160 s or longer, has `ow`'s
 suggestions set aside (counted as `set_aside`): the model has chosen to wait
 the command out, which works, and what `ow` mostly adds is not being cut off.
 The check of the line's own `ow` waits still applies to it.
+
+`ow_note` replaces the paragraph about `ow` with your own text, used as it is, in
+every mode but `off`; an empty one leaves the paragraph out.
 
 Both engines: Strands through an intervention next to the git guardrails,
 Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's
