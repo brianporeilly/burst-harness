@@ -76,6 +76,15 @@ def test_a_timed_command_keeps_its_output_and_exit_code(tmp_path):
     assert (done.exit_code, done.stdout, done.stderr) == (137, f"{tmp_path}\n", "it's\n")
 
 
+def test_a_timed_command_is_told_its_timeout_when_asked_for(tmp_path):
+    sandbox = CommandSandbox(["env"], env={"LIMIT": "7s"})
+    say = "echo $LIMIT"
+    assert asyncio.run(sandbox.execute(say, timeout=30)).stdout == "7s\n"
+    sandbox.timeout_env = "LIMIT"
+    assert asyncio.run(sandbox.execute(say, timeout=30)).stdout == "30s\n"  # over the target's own
+    assert asyncio.run(sandbox.execute(say)).stdout == "7s\n"  # no timeout: nothing to tell
+
+
 def test_a_target_that_does_not_stop_the_command_is_given_up_on(tmp_path, monkeypatch):
     # No `timeout` in the target: the exec client is ended after the grace, and the error says the timeout asked for.
     monkeypatch.setattr(exec_sandbox, "TIMEOUT_GRACE", 0.5)

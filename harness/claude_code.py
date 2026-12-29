@@ -357,6 +357,13 @@ class ClaudeCodeEngine(TaskOutcome):
                 self.bash_default = ow_hook.DEFAULT_SHELL_TIMEOUT
         return ow_hook.capped(cfg, self.bash_default)
 
+    def ow_limit(self) -> int:
+        """The seconds ow is told a Bash call may run, for its waits to end before that: the default, and at most
+        the 10 minutes Claude Code gives a command in the background. One value for every call: only rewriting
+        the model's command could give each its own, and permission rules go by the command. A call with a
+        shorter timeout of its own loses nothing, as Claude Code moves it to the background."""
+        return min(self.shell_default(), BASH_MAX_MS // 1000)
+
     def hook_settings(self) -> str:
         cfg = self.ctx.cfg
         command = shlex.join([
@@ -371,7 +378,8 @@ class ClaudeCodeEngine(TaskOutcome):
             # refuse: before the command, as the git rules are; advise: after it, adding to its result.
             phase, event = ("pre", "PreToolUse") if cfg.ow_hook == "refuse" else ("post", "PostToolUse")
             ow = shlex.join(["python3", self.ow_path, "--mode", cfg.ow_hook, "--phase", phase, "--log", self.ow_log,
-                             "--shell-timeout", str(self.shell_default())])
+                             "--shell-timeout", str(self.shell_default()),
+                             "--ow-limit", str(self.ow_limit())])
             settings["hooks"].setdefault(event, []).append(
                 {"matcher": "Bash", "hooks": [{"type": "command", "command": ow}]})
             if phase == "post":  # the call after a decision is noted before it runs, in either mode
@@ -388,6 +396,8 @@ class ClaudeCodeEngine(TaskOutcome):
             # The Bash tool's default, and its most allowed, so the default is never cut back to it.
             ms = cfg.shell_timeout * 1000
             settings["env"] = {"BASH_DEFAULT_TIMEOUT_MS": str(ms), "BASH_MAX_TIMEOUT_MS": str(max(ms, BASH_MAX_MS))}
+        if cfg.ow_hook != "off":
+            settings.setdefault("env", {})[ow_policy.LIMIT] = f"{self.ow_limit()}s"
         if self.keeper is not None:
             settings["apiKeyHelper"] = f"cat {shlex.quote(self.token_file)}"
         if not cfg.claude_attribution:

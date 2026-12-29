@@ -2,6 +2,7 @@
 fake `ow` standing in for outwait."""
 
 import json
+import re
 import os
 import shlex
 import stat
@@ -236,15 +237,17 @@ def test_claude_code_is_given_the_hook_and_the_timeout_in_its_settings():
     assert target.uploads("/tmp/burst-harness/ow-log.jsonl") == [""]
     hooks = [h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"]]
     assert hooks[1] == ("python3 /tmp/burst-harness/ow_policy.py --mode refuse --phase pre "
-                        "--log /tmp/burst-harness/ow-log.jsonl --shell-timeout 900")
-    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "900000", "BASH_MAX_TIMEOUT_MS": "900000"}
+                        "--log /tmp/burst-harness/ow-log.jsonl --shell-timeout 900 --ow-limit 600")
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "900000", "BASH_MAX_TIMEOUT_MS": "900000",
+                               "OUTWAIT_SHELL_TIMEOUT": "600s"}
     assert "outwait (`ow`) is installed" in refusing.rules() and "(900s unless you give it one)" in refusing.rules()
 
     _, _, settings = engine(ow_hook="advise", shell_timeout=60)
     assert [h["hooks"][0]["command"].split("--phase ")[1].split()[0] for h in settings["hooks"]["PostToolUse"]] \
         == ["post"]
     assert "--mode advise --phase pre" in settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
-    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "600000"}
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "600000",
+                               "OUTWAIT_SHELL_TIMEOUT": "60s"}
 
     from harness.claude_code import ClaudeCodeError
 
@@ -284,8 +287,10 @@ def test_claude_codes_hook_and_note_take_the_bash_default_the_target_gives_it(en
 
     refusing, target = engine(ow_hook="refuse")
     settings = json.loads(refusing.hook_settings())
-    assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"].endswith(f"--shell-timeout {seconds}")
-    assert "env" not in settings  # the target's own is left as it is
+    assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"].endswith(
+        f"--shell-timeout {seconds} --ow-limit {min(seconds, 600)}")
+    # The target's Bash default is left as it is; ow is told of it, up to what a background command gets.
+    assert settings["env"] == {"OUTWAIT_SHELL_TIMEOUT": f"{min(seconds, 600)}s"}
     assert f"({seconds}s unless you give it one)" in refusing.rules()
     assert sum("BASH_DEFAULT_TIMEOUT_MS" in command for command, _ in target.calls) == 1  # looked up once
 
@@ -310,7 +315,8 @@ def test_claude_codes_bash_calls_are_capped_and_the_ones_that_asked_for_more_cou
 
     capped, ctx = engine(shell_timeout_max=600, ow_hook="refuse")
     settings = json.loads(capped.hook_settings())
-    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "120000", "BASH_MAX_TIMEOUT_MS": "600000"}
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "120000", "BASH_MAX_TIMEOUT_MS": "600000",
+                               "OUTWAIT_SHELL_TIMEOUT": "120s"}
     assert "(120s unless you give it one, at most 600s)" in capped.rules()
     for given in ({"timeout": 1_200_000}, {"timeout": 600_000}, {}, {"timeout": 1_200_000, "run_in_background": True}):
         capped._on_line(json.dumps({"type": "assistant", "message": {"content": [
@@ -320,8 +326,9 @@ def test_claude_codes_bash_calls_are_capped_and_the_ones_that_asked_for_more_cou
 
     low, _ = engine(shell_timeout=900, shell_timeout_max=60, ow_hook="refuse")  # the default is capped too
     settings = json.loads(low.hook_settings())
-    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "60000"}
-    assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"].endswith("--shell-timeout 60")
+    assert settings["env"] == {"BASH_DEFAULT_TIMEOUT_MS": "60000", "BASH_MAX_TIMEOUT_MS": "60000",
+                               "OUTWAIT_SHELL_TIMEOUT": "60s"}
+    assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"].endswith("--shell-timeout 60 --ow-limit 60")
 
 
 # --- the prompt's text ---------------------------------------------------------------------------------------------
@@ -445,6 +452,19 @@ def test_a_strands_burst_cuts_the_models_timeout_to_the_cap_and_counts_it(
     assert result["metrics"]["shell_timeout_capped"] == {"max": 1, "count": 1, "asked": [300]}
 
 
+@pytest.mark.parametrize("mode", ["prompt", "off"])
+def test_each_strands_shell_call_is_told_its_own_timeout(tmp_path, origin, fake_ow, monkeypatch, capsys, mode):
+    monkeypatch.setenv("HARNESS_OW_HOOK", mode)
+    monkeypatch.setenv("HARNESS_SHELL_TIMEOUT_MAX", "600")
+    monkeypatch.setenv("OUTWAIT_SHELL_TIMEOUT", "7s")  # the environment's own: the call's goes over it
+    say = "echo limit=$OUTWAIT_SHELL_TIMEOUT"
+    script = [{"tool": "shell", "args": {"command": say}}, {"tool": "shell", "args": {"command": say, "timeout": 180}},
+              {"tool": "shell", "args": {"command": say, "timeout": 1200}}, *PAUSE]
+    requests, _, _ = _burst(tmp_path, origin, "t1", script, capsys)
+    told = [found for r in _results(requests) for found in re.findall(r"limit=(\w+)", r)]
+    assert told == (["120s", "180s", "600s"] if mode == "prompt" else ["7s"] * 3)
+
+
 # --- the Strands adapter, alone --------------------------------------------------------------------------------------
 
 
@@ -527,6 +547,34 @@ def test_a_cap_holds_for_the_check_and_for_the_time_run_gives_a_call():
     hook, event, action = ask("run", 300, 120)  # nothing to lengthen it by: told so instead
     action.apply(event)
     assert event.tool_use["input"]["timeout"] == 120 and "cut off after 120s" in hook.advice["1"]
+
+
+@pytest.mark.parametrize(("version", "refused"), [("outwait 0.5.0", False), ("outwait 0.4.0", True), ("", True)])
+def test_a_wait_without_a_timeout_fits_its_call_with_an_ow_that_keeps_to_the_limit(version, refused):
+    asked = []
+
+    class Target:
+        def run_shell(self, command, check=True):
+            asked.append(command)
+            return SimpleNamespace(returncode=0, stdout=version if command == "ow --version" else "", stderr="")
+
+    def ask(line):
+        hook = ow_hook.OwHook(Target(), HarnessConfig(ow_hook="refuse"), ow_policy.Record("refuse"))
+        action = hook.before_tool_call(SimpleNamespace(tool_use={"name": "shell", "toolUseId": "1",
+                                                                 "input": {"command": line}}))
+        return type(action).__name__ == "Deny"
+
+    assert ask("ow run --wait -- cargo test") is refused
+    assert asked[0].startswith("OUTWAIT_SHELL_TIMEOUT=120s ow suggest --json")
+    assert ask("ow wait a; ow wait b") is True  # 100s each, of 120s
+    assert ask("ow wait a --timeout 300s") is True  # one it was given is kept, in any version
+    asked.clear()
+    assert ask("ow wait a --timeout 60s") is False and "ow --version" not in asked  # no need to know
+
+
+@pytest.mark.parametrize(("limit", "wait"), [(120, 100), (600, 580), (60, 50), (10, 8), (1, 1)])
+def test_the_default_wait_is_ows_own_rule(limit, wait):
+    assert ow_policy.default_wait(lambda shell: (0, "outwait 0.5.0\n"), limit) == wait
 
 
 def test_claude_codes_hook_checks_waits_against_the_calls_timeout_but_not_in_the_background(tmp_path, fake_ow):
@@ -750,7 +798,7 @@ def test_a_strands_burst_in_run_waits_on_the_job_already_running():
     class Target:
         def run_shell(self, command, check=True):
             asked.append(command)
-            if command.startswith("ow suggest"):
+            if "ow suggest" in command:
                 found = "| tail" in command
                 return SimpleNamespace(returncode=int(found), stderr="",
                                        stdout=json.dumps({"suggestions": [REFUSE], "line": OWS_LINE} if found else {}))
