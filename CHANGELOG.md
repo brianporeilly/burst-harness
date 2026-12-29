@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.99.1 (2026-12-29)
+
+### Bug Fixes
+
+- **tasks**: Tell agents how to wait for a background command
+  ([#137](https://github.com/brianporeilly/burst-harness/pull/137),
+  [`592c039`](https://github.com/brianporeilly/burst-harness/commit/592c039e740a8f9cba34de973453f428a2f699ae))
+
+
 ## v0.99.0 (2026-12-29)
 
 ### Features
