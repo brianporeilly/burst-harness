@@ -143,6 +143,22 @@ scrape from the log:
   the price of any model used, the lead's or a delegate's, isn't known.
 - `fixups`: re-prompts for work left uncommitted.
 - `handoffs`: questions to the user.
+- `sandbox`: what the run used of its sandbox, to tell whether its limits fit
+  and whether the machine keeps up:
+  - `memory_limit` and `memory_peak`, in bytes. The peak is what its processes
+    held, without the file cache, sampled every 5 seconds, so a shorter spike
+    can be missed.
+  - `out_of_memory`: whether something in it was killed for memory;
+    `memory_peak` is then the limit. If the sandbox restarted, the numbers
+    below are null, since the counters went with it.
+  - `cpu_seconds`, and `cpu_throttled_seconds` held back by the CPU limit.
+  - `memory_wait_seconds` and `io_wait_seconds`: time in which everything it
+    ran was stalled on memory, or on disk.
+  - `disk_read_bytes` and `disk_written_bytes`: a network filesystem's aren't
+    counted.
+
+  It is read from the sandbox's cgroup (v2), and is null on this machine and
+  on a plain host.
 
 Each entry in `delegated` has a delegate's own `metrics`. A number an engine
 doesn't report is null. Claude Code, for example, gives no tool time.

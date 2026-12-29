@@ -27,6 +27,9 @@
                        backlog, ticks}, each a count (docs/project-layout.md)
   shell_timeouts       shell calls that ran out of time: {count, seconds} (the seconds each was allowed, summed); None
                        for an engine whose shell calls the harness doesn't see (Claude Code, Codex)
+  sandbox              what the run used of its sandbox (usage.py): {memory_limit, memory_peak, out_of_memory, cpu_seconds,
+                       cpu_throttled_seconds, memory_wait_seconds, io_wait_seconds, disk_read_bytes,
+                       disk_written_bytes}; None where it has none of its own to read (this machine, a plain host)
   ow                   ow_hook's checks (ow_policy.py): {mode, advised, refused, overrode, rewritten,
                        lengthened, rewaited, no_line, set_aside, next: {ow, same, other},
                        decisions: [{action, code, command, next}], left_running: [{id, argv, seconds, stopped}]};
@@ -182,10 +185,10 @@ def burst(lead: dict[str, Any] | None, delegated: dict[str, dict[str, Any]], *, 
           handoffs: int, checks: dict[str, int] | None = None,
           setup: dict[str, Any] | None = None, review: dict[str, Any] | None = None,
           criteria: dict[str, int] | None = None, records: dict[str, int] | None = None,
-          ow: dict[str, Any] | None = None) -> dict[str, Any]:
+          ow: dict[str, Any] | None = None, sandbox: dict[str, Any] | None = None) -> dict[str, Any]:
     """`metrics` for a run: the lead's numbers (None when the engine recorded none), its wall time and loop
     counts, and the cost of the lead and its delegates together. `ow`: ow_hook.numbers()'s `ow` and
-    `shell_timeouts`."""
+    `shell_timeouts`. `sandbox`: usage.Meter.stop()'s."""
     lead = lead or {}
     standard = ("model_seconds", "tool_seconds", "model_calls", "tool_calls", "tool_errors", "tokens",
                 "peak_prompt_tokens", *COUNTERS)
@@ -207,6 +210,7 @@ def burst(lead: dict[str, Any] | None, delegated: dict[str, dict[str, Any]], *, 
         "records": {kind: (records or {}).get(kind, 0) for kind in RECORDS},
         "shell_timeouts": (ow or {}).get("shell_timeouts"),
         "ow": (ow or {}).get("ow"),
+        "sandbox": sandbox,
         # What only an engine reports (Claude Code's: per model, the plan; claude_usage.py), as it reports it.
         **{key: value for key, value in lead.items() if key not in standard and key != "cost_usd"},
     }

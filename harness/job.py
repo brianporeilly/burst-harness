@@ -105,7 +105,7 @@ from urllib.parse import urlencode, urlsplit
 
 from strands.types.tools import ToolContext
 
-from . import agent_sandbox, budget, loops, containers, codex_auth, credentials, cron, mcp, memory, metrics, models, plans, resources, tool_log
+from . import agent_sandbox, budget, loops, containers, codex_auth, credentials, cron, mcp, memory, metrics, models, plans, resources, tool_log, usage
 from .claude_code import REMOTE_DIR as REMOTE_ENV_DIR
 from .claude_code import ClaudeCodeEngine
 from .codex import API_URL as CODEX_API_URL
@@ -946,9 +946,12 @@ def run(spec: JobSpec, cfg: HarnessConfig, *,
     events = ""
     target: SubprocessTarget | None = None
     ctx: HarnessContext | None = None
+    meter: usage.Meter | None = None
+    sandbox_usage: dict[str, Any] | None = None  # (usage.py)
     remembered: dict[str, Any] = {}  # the memory it started with, and what it kept (or why not)
     try:
         target = acquire(cfg, spec)
+        meter = usage.Meter(target).start()
         print(f"Applying the plan from run {spec.applying} of {spec.name} in {target.describe()}." if spec.applying
               else f"Running {'question' if spec.asking else 'job'} {spec.name} in {target.describe()} "
                    f"(engine: {cfg.engine}).")
@@ -985,6 +988,7 @@ def run(spec: JobSpec, cfg: HarnessConfig, *,
         reason = f"{type(err).__name__}: {err}"
     finally:
         if target is not None:
+            sandbox_usage = meter.stop() if meter else None
             events = str(getattr(target, "events", "") or "")
             if released := target.release():
                 print(released)
@@ -1001,7 +1005,7 @@ def run(spec: JobSpec, cfg: HarnessConfig, *,
             "agent": ctx.agent or None,
             "delegated": {name: used["calls"] for name, used in ctx.delegated.items()} or None,
             "metrics": metrics.burst(ctx.lead_metrics, ctx.delegated, seconds=time.time() - started,
-                                     fixups=ctx.fixups, handoffs=0),
+                                     fixups=ctx.fixups, handoffs=0, sandbox=sandbox_usage),
             "config": metrics.config_label(ctx.cfg)} if ctx else {}),
         **({"memory": remembered} if remembered else {}),
         **({"plan": record["plan"]} if "plan" in record else {}),

@@ -1141,6 +1141,18 @@ function spentLine(bursts) {
   return time + calls + (priced ? ` · ~$${sum("cost_usd").toFixed(2)}` : "") + (plan ? ` · plan ${plan}` : "");
 }
 
+// Two runs' use of their sandboxes as one: the largest memory (and limit) the largest, the rest summed where known.
+function sumSandbox(a, b) {
+  if (!a) return { ...b };
+  const sum = {};
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const known = [a[key], b[key]].filter((value) => value != null);
+    sum[key] = !known.length ? null : key === "out_of_memory" ? known.some(Boolean)
+      : key.startsWith("memory_") && !key.endsWith("_seconds") ? Math.max(...known) : known.reduce((x, y) => x + y, 0);
+  }
+  return sum;
+}
+
 // Several bursts' metrics as one: counts summed, the largest prompt the largest, the Accept items the last
 // burst's, and the cost only when every burst's is known.
 function sumMetrics(bursts) {
@@ -1152,6 +1164,7 @@ function sumMetrics(bursts) {
       if (typeof value === "number") into[key] = key === "peak_prompt_tokens" || key === "context_window"
         ? Math.max(into[key] || 0, value) : (into[key] || 0) + value;
       else if (["tokens", "records"].includes(key) && value) add(into[key] = into[key] || {}, value);
+      else if (key === "sandbox" && value) into[key] = sumSandbox(into[key], value);
     }
   };
   for (const m of known) add(total, m);
@@ -1171,6 +1184,8 @@ function metricsList(m) {
   const join = (...parts) => parts.filter(Boolean).join(" · ");
   const tokens = m.tokens || {};
   const records = m.records || {};
+  const box = m.sandbox || {};
+  const gib = (value) => `${(value / 2 ** 30).toFixed(1)} GiB`;
   const recorded = Object.entries({ ticks: "ticks", progress: "progress", decisions: "decisions",
     plan_changes: "plan changes", backlog: "backlog" }).filter(([key]) => records[key])
     .map(([key, name]) => `${records[key]} ${name}`).join(", ");
@@ -1195,6 +1210,12 @@ function metricsList(m) {
     ["Check", m.checks ? `${n(m.checks.run)} run, ${m.checks.failed ? `${n(m.checks.failed)} failed` : "passed"}` : null],
     ["Setup", m.setup ? `exit ${m.setup.exit}, ${secs(m.setup.seconds)}` : null],
     ["Review", m.review ? `${m.review.by}: ${m.review.outcome}` : null],
+    ["Memory", join(box.memory_peak != null ? `${gib(box.memory_peak)} at most${box.memory_limit ? ` of ${gib(box.memory_limit)}` : ""}` : null,
+      box.out_of_memory ? "ran out of memory" : null, box.memory_wait_seconds >= 1 ? `${secs(box.memory_wait_seconds)} stalled on it` : null)],
+    ["CPU", join(box.cpu_seconds != null ? `${secs(box.cpu_seconds)} used` : null,
+      box.cpu_throttled_seconds >= 1 ? `${secs(box.cpu_throttled_seconds)} held back by its limit` : null)],
+    ["Disk", join(box.io_wait_seconds != null ? `${secs(box.io_wait_seconds)} stalled on it` : null,
+      box.disk_read_bytes ? `${gib(box.disk_read_bytes)} read` : null, box.disk_written_bytes ? `${gib(box.disk_written_bytes)} written` : null)],
     ["Sent back", join(m.fixups ? `${n(m.fixups)} for uncommitted work` : null, m.handoffs ? `${n(m.handoffs)} questions to you` : null)],
     ["Cost", m.cost_usd != null ? `~$${m.cost_usd.toFixed(2)}` : null],
     ["Plan used", plan],

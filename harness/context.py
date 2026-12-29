@@ -52,6 +52,8 @@ class HarnessContext:
     # recorded them (None: none recorded), re-prompts for work left uncommitted, and questions to the user.
     started: float = field(default_factory=time.time)
     lead_metrics: dict[str, object] | None = None
+    # What the run used of its sandbox (usage.py), read before the sandbox is released.
+    sandbox_usage: dict[str, object] | None = None
     # The model the engine says it used, when the configuration named none (Codex's own default).
     engine_model: str = ""
     fixups: int = 0
