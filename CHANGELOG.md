@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.102.0 (2026-12-29)
+
+### Features
+
+- **tasks**: Codex can review a task's PRs, by hand, in the review loop and in a replay
+  ([#141](https://github.com/brianporeilly/burst-harness/pull/141),
+  [`5ba72d7`](https://github.com/brianporeilly/burst-harness/commit/5ba72d78744a89ffd8d31231552e73bc3d456f15))
+
+
 ## v0.101.0 (2026-12-29)
 
 ### Features
