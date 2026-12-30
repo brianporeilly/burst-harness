@@ -81,6 +81,14 @@ def test_a_command_under_a_timeout_of_its_own_is_killed_too(tmp_path, prefix):
     assert not [name for name in ("inner", "child") if _alive(int((tmp_path / name).read_text()))]
 
 
+def test_no_shell_goes_on_to_its_next_command_when_the_time_is_up(tmp_path):
+    nested = f"sleep 60; echo on >> {tmp_path}/on"
+    command = " & ".join([f"timeout 60 sh -c '{nested}'"] * 30) + " & wait; true"
+    with pytest.raises(SandboxTimeoutError) as raised:
+        asyncio.run(CommandSandbox(["setsid", "-w"]).execute(command, timeout=1))
+    assert raised.value.stderr == "" and not (tmp_path / "on").exists()
+
+
 def test_a_command_killed_before_its_timeout_leaves_what_it_started(tmp_path):
     command = f"timeout 60 sleep 60 >/dev/null 2>&1 & echo $! > {tmp_path}/server; exit 137"
     assert asyncio.run(CommandSandbox(["setsid", "-w"]).execute(command, timeout=30)).exit_code == 137

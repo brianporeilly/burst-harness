@@ -37,9 +37,10 @@ from . import ow_policy
 # Strands' own timeout can do, leaves the command running there. coreutils' timeout signals its process group:
 # GNU's kills the group outright; uutils' (Ubuntu's) would only kill the shell that way, so any other ends the
 # group with TERM first. What has a group of its own (a `timeout` in the command, and all it runs) is missed by
-# that, so past the time everything left in the session is killed, until a look finds nothing. What has a session
-# of its own (an `ow` job) is left running. An exec leads its session in a container; elsewhere setsid makes one,
-# and without it only the group is ended: the session may be the caller's.
+# that, so past the time everything left in the session is stopped, until a look finds nothing running, and then
+# killed: a shell whose command is killed first would go on to its next one. What has a session of its own (an
+# `ow` job) is left running. An exec leads its session in a container; elsewhere setsid makes one, and without it
+# only the group is ended: the session may be the caller's.
 TIMED = r"""
 leads() { read -r stat <"/proc/$$/stat" && set -- ${stat##*) } && [ "$4" = "$$" ]; } 2>/dev/null
 command -v timeout >/dev/null 2>&1 || exec sh -c "$1"
@@ -47,21 +48,24 @@ if [ -z "$2" ] && ! leads && command -v setsid >/dev/null 2>&1; then exec setsid
 how="-k 2"; case "$(timeout --version 2>/dev/null)" in *GNU*) how="-s KILL";; esac
 began=$(date +%s)
 exec 3>&2 2>/dev/null  # the command's stderr, without this shell's own "Killed"
-timeout $how "$0" sh -c "$1" 2>&3 3>&-
+(exec 2>&3 3>&-; exec timeout $how "$0" sh -c "$1")
 code=$?
 exec 3>&-
 case $code in 124|137) ;; *) exit $code;; esac
 [ $(($(date +%s) - began)) -ge "${0%.*}" ] && leads || exit $code
-left=yes; looks=0
-while [ -n "$left" ] && [ $looks -lt 20 ]; do
-  left=; looks=$((looks + 1))
+sweep() {  # signal $1 to all in the session but this shell and those in a state of $2; `left` says if there were any
+  signal=$1; but=$2; left=
   for stat in /proc/[0-9]*/stat; do
     pid=${stat#/proc/}; pid=${pid%/stat}
     { read -r stat <"$stat"; } 2>/dev/null || continue
     set -- ${stat##*) }
-    if [ "$4" = "$$" ] && [ "$pid" != "$$" ] && [ "$1" != Z ]; then kill -KILL "$pid" 2>/dev/null; left=yes; fi
+    [ "$4" = "$$" ] && [ "$pid" != "$$" ] || continue
+    case $but in *$1*) ;; *) kill -"$signal" "$pid"; left=yes;; esac
   done
-done
+}
+left=yes; looks=0
+while [ -n "$left" ] && [ $looks -lt 20 ]; do sweep STOP ZXTt; looks=$((looks + 1)); done
+sweep KILL ZX
 exit $code
 """
 STOPPED = (124, 137)  # timeout's exit codes for a command it ended: by TERM, by KILL
