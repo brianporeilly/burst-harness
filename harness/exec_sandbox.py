@@ -34,11 +34,36 @@ from strands.vended_tools.write.write import DEFAULT_WRITE_DESCRIPTION
 from . import ow_policy
 
 # Runs a command ($1) for at most $0 seconds, stopped inside the target. Ending the exec client here, which is all
-# Strands' own timeout can do, leaves the command running there. coreutils' timeout signals its process group, so
-# what the command started goes too, but not what has a session of its own (an `ow` job). GNU's kills the group
-# outright; uutils' (Ubuntu's) would only kill the shell that way, so any other ends the group with TERM first.
-TIMED = ('how="-k 2"; case "$(timeout --version 2>/dev/null)" in *GNU*) how="-s KILL";; esac; '
-         'command -v timeout >/dev/null 2>&1 && exec timeout $how "$0" sh -c "$1"; exec sh -c "$1"')
+# Strands' own timeout can do, leaves the command running there. coreutils' timeout signals its process group:
+# GNU's kills the group outright; uutils' (Ubuntu's) would only kill the shell that way, so any other ends the
+# group with TERM first. What has a group of its own (a `timeout` in the command, and all it runs) is missed by
+# that, so past the time everything left in the session is killed, until a look finds nothing. What has a session
+# of its own (an `ow` job) is left running. An exec leads its session in a container; elsewhere setsid makes one,
+# and without it only the group is ended: the session may be the caller's.
+TIMED = r"""
+leads() { read -r stat <"/proc/$$/stat" && set -- ${stat##*) } && [ "$4" = "$$" ]; } 2>/dev/null
+command -v timeout >/dev/null 2>&1 || exec sh -c "$1"
+if [ -z "$2" ] && ! leads && command -v setsid >/dev/null 2>&1; then exec setsid sh -c "$3" "$0" "$1" again "$3"; fi
+how="-k 2"; case "$(timeout --version 2>/dev/null)" in *GNU*) how="-s KILL";; esac
+began=$(date +%s)
+exec 3>&2 2>/dev/null  # the command's stderr, without this shell's own "Killed"
+timeout $how "$0" sh -c "$1" 2>&3 3>&-
+code=$?
+exec 3>&-
+case $code in 124|137) ;; *) exit $code;; esac
+[ $(($(date +%s) - began)) -ge "${0%.*}" ] && leads || exit $code
+left=yes; looks=0
+while [ -n "$left" ] && [ $looks -lt 20 ]; do
+  left=; looks=$((looks + 1))
+  for stat in /proc/[0-9]*/stat; do
+    pid=${stat#/proc/}; pid=${pid%/stat}
+    { read -r stat <"$stat"; } 2>/dev/null || continue
+    set -- ${stat##*) }
+    if [ "$4" = "$$" ] && [ "$pid" != "$$" ] && [ "$1" != Z ]; then kill -KILL "$pid" 2>/dev/null; left=yes; fi
+  done
+done
+exit $code
+"""
 STOPPED = (124, 137)  # timeout's exit codes for a command it ended: by TERM, by KILL
 TIMEOUT_GRACE = 10  # seconds past the timeout before the exec client is given up on: the target didn't answer
 
@@ -114,7 +139,7 @@ class CommandSandbox(PosixShellSandbox):
         if timeout is not None and self.timeout_env:
             env = {self.timeout_env: ow_policy.duration(timeout), **(env or {})}
         shell = self._shell(command, cwd=cwd, env=env)
-        run = ["sh", "-c", shell] if timeout is None else ["sh", "-c", TIMED, f"{timeout:f}", shell]
+        run = ["sh", "-c", shell] if timeout is None else ["sh", "-c", TIMED, f"{timeout:f}", shell, "", TIMED]
         started = time.monotonic()
         try:
             async for chunk in _stream_process(

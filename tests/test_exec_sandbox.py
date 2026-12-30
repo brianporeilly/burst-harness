@@ -70,6 +70,25 @@ def test_a_command_that_times_out_is_killed_in_the_target_with_what_it_started(t
         os.kill(pids["own"], 9)
 
 
+# Once as the leader of its session, as an exec is in a container, and once not.
+@pytest.mark.parametrize("prefix", [["setsid", "-w"], AWAY, ["env"]])
+def test_a_command_under_a_timeout_of_its_own_is_killed_too(tmp_path, prefix):
+    # The inner timeout leads a process group of its own, which a kill of the outer one's group misses.
+    command = f"timeout 60 sh -c 'echo $$ > {tmp_path}/inner; sleep 60 & echo $! > {tmp_path}/child; wait; true'"
+    with pytest.raises(SandboxTimeoutError) as raised:
+        asyncio.run(CommandSandbox(prefix).execute(command, timeout=1))
+    assert raised.value.stderr == ""
+    assert not [name for name in ("inner", "child") if _alive(int((tmp_path / name).read_text()))]
+
+
+def test_a_command_killed_before_its_timeout_leaves_what_it_started(tmp_path):
+    command = f"timeout 60 sleep 60 >/dev/null 2>&1 & echo $! > {tmp_path}/server; exit 137"
+    assert asyncio.run(CommandSandbox(["setsid", "-w"]).execute(command, timeout=30)).exit_code == 137
+    server = int((tmp_path / "server").read_text())
+    assert _alive(server)
+    os.kill(server, 15)  # timeout passes TERM on to its sleep
+
+
 def test_a_timed_command_keeps_its_output_and_exit_code(tmp_path):
     sandbox = CommandSandbox(AWAY, working_dir=str(tmp_path), env={"NAME": "it's"})
     done = asyncio.run(sandbox.execute("pwd; echo \"$NAME\" >&2; exit 137", timeout=30))  # 137 of its own: no timeout
