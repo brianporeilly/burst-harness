@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.102.1 (2026-12-30)
+
+### Bug Fixes
+
+- **agent**: A shell call that times out also kills a command under its own timeout
+  ([#142](https://github.com/brianporeilly/burst-harness/pull/142),
+  [`633ec39`](https://github.com/brianporeilly/burst-harness/commit/633ec3909dce29c1fcfee29a729ed83294993fca))
+
+
 ## v0.102.0 (2026-12-29)
 
 ### Features
