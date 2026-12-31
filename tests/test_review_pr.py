@@ -349,6 +349,38 @@ def test_a_replay_reviews_a_merged_change_as_it_stood_and_posts_nothing(tmp_path
     assert sh_git(origin, "rev-parse", "main").strip() != base  # origin as it was: only this clone's ref moved
 
 
+def test_a_replays_reviewer_cannot_see_what_came_after(tmp_path, origin, pushed, fake_claude, monkeypatch, capsys):  # noqa: F811
+    """Reviewers read the fix they were being tested on, from the PR's own head (origin/pull/1) in their clone."""
+    base = sh_git(origin, "rev-parse", "main").strip()
+    work = tmp_path / "later"
+    sh_git(tmp_path, "clone", "-q", str(origin), str(work))
+    sh_git(work, "checkout", "-q", "harness/t1")
+    (work / "f.py").write_text("def f():\n    return 2\n")
+    sh_git(work, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qam", "fix f")
+    fix = sh_git(work, "rev-parse", "HEAD").strip()
+    sh_git(work, "tag", "v1")
+    sh_git(work, "push", "-q", "origin", "harness/t1", "v1", "HEAD:refs/heads/main", "HEAD:refs/pull/7/head",
+           "HEAD:refs/heads/harness/other")
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")
+    monkeypatch.setenv("FAKE_CLAUDE_REPLY", "NO FINDINGS")
+    argv = ["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code", "review", "t1",
+            "--replay", "--base", base, "--head", pushed]
+    clone = tmp_path / "w"
+    assert cli.main(argv) == cli.EXIT_DONE
+    assert "already there" not in capsys.readouterr().err
+    assert sh_git(clone, "for-each-ref", "--format=%(refname) %(objectname)").strip() == \
+        f"refs/remotes/origin/main {base}"
+    assert sh_git(clone, "rev-parse", "HEAD").strip() == pushed
+    assert fix not in sh_git(clone, "log", "--all", "--reflog", "--format=%H")
+    assert not (clone / ".git" / "FETCH_HEAD").exists()
+
+    # A checkout that was there before may hold someone's work: left as it is, and said.
+    sh_git(clone, "branch", "mine", pushed)
+    assert cli.main(argv) == cli.EXIT_DONE
+    assert "was already there, so its other branches are left" in capsys.readouterr().err
+    assert sh_git(clone, "branch", "--list", "mine").strip() == "mine"
+
+
 def test_a_replay_needs_its_commits(tmp_path, origin, pushed, comments, capsys):
     with pytest.raises(SystemExit, match="--replay needs --base"):
         cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "review", "t1", "--replay",

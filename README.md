@@ -432,7 +432,11 @@ against `--base` (the PR's merge base), even after the PR was merged and its
 branch deleted (a forge keeps a PR's head as `refs/pull/N/head`). The base
 stands in for the remote's base branch in that clone alone, so the reviewer
 gets the brief a PR's review gets, word for word, but none of what was said on
-the PR (which would include the review being replayed). Nothing is posted:
+the PR (which would include the review being replayed). In a clone the run made
+itself, as in the orchestrator, every other branch, tag and PR head is then
+removed, so the reviewer can't read the fix that came later. (It could still
+fetch them again where its sandbox can reach the repo.) A checkout that was
+already there keeps its branches, and the run warns about it. Nothing is posted:
 `said` has the findings, the verdict, and `replay` (`base`, `head`, `pr`), and
 a profile's numbers are in `delegated`, as for any review. In the orchestrator,
 `POST /api/tasks/SLUG/replay` with `{"base", "head"}`, `{"profile": ...}`,

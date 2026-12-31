@@ -326,12 +326,14 @@ def _open(args: argparse.Namespace) -> HarnessContext:
         target = _build_target(cfg, args.repo, args.slug, _branch(cfg, args))
     except agent_sandbox.AgentSandboxError as err:  # no sandbox to work in: said plainly, not as a traceback
         raise SystemExit(f"! No sandbox to work in: {err}") from err
+    cloned = False
     try:
         if cfg.repo_url:
             if git.is_repo(target):
                 print(f"Using the existing checkout at {target.repo}.")
             else:
                 print(git.clone(target, cfg.repo_url, auth=_git_auth(cfg, cfg.repo_url)))
+                cloned = True
         if not git.is_repo(target):
             raise SystemExit(f"No git repository at {target.describe()}.")
         if not repo_toml_read and (text := target.read_file(CONFIG_FILENAME)):
@@ -359,6 +361,7 @@ def _open(args: argparse.Namespace) -> HarnessContext:
             state_key=key,
             auth=_git_auth(cfg, url),
             repo_slug=git.repo_slug(url),
+            cloned=cloned,
         )
     except BaseException:
         target.release()
@@ -981,7 +984,10 @@ SHA = re.compile(r"[0-9a-fA-F]{7,40}")
 def _replay_checkout(ctx: HarnessContext, base: str, head: str) -> dict[str, str]:
     """Check out `head`, detached, with the remote's base branch set to `base` in this clone alone: the brief, and
     any git command the reviewer runs, then see the change as it stood. A merged PR's head may be on no branch any
-    more, so a forge's PR heads are fetched too (refs/pull/N/head)."""
+    more, so a forge's PR heads are fetched too (refs/pull/N/head).
+
+    What came later (the fix the review asked for among it) is then taken out of the reviewer's sight: every other
+    ref goes. Only in a clone this run made: in a checkout that was already there they may be someone's work."""
     target, cfg = ctx.target, ctx.cfg
     git.run(target, "fetch", "--quiet", cfg.remote, f"+refs/pull/*/head:refs/remotes/{cfg.remote}/pull/*",
             check=False, auth=ctx.auth)
@@ -997,9 +1003,26 @@ def _replay_checkout(ctx: HarnessContext, base: str, head: str) -> dict[str, str
         found[name] = full
     git.run(target, "checkout", "--quiet", "--detach", found["head"])
     git.run(target, "update-ref", f"refs/remotes/{cfg.remote}/{cfg.base_branch}", found["base"])
+    if ctx.cloned:
+        _only_the_replay(target, f"refs/remotes/{cfg.remote}/{cfg.base_branch}")
+    else:
+        print(f"! {target.repo} was already there, so its other branches are left: the reviewer can see commits "
+              "later than the change it is given.", file=sys.stderr)
     print(f"Replaying the change at {found['head'][:12]} against {found['base'][:12]} "
           f"(as {cfg.remote}/{cfg.base_branch}): nothing will be posted.")
     return found
+
+
+def _only_the_replay(target: Any, base: str) -> None:
+    """Remove every ref but `base` from a replay's clone, and what else names a later commit: the reflogs,
+    FETCH_HEAD and ORIG_HEAD. HEAD is detached, so it stays. Raises GitError if anything later can still be reached."""
+    # In one go: a repo has a ref for each of its PRs. --no-deref: origin/HEAD goes, not the branch it names.
+    target.run_shell(
+        "git for-each-ref --format='delete %(refname)' | grep -vxF " + shlex.quote(f"delete {base}")
+        + " | git update-ref --no-deref --stdin; git reflog expire --expire=now --expire-unreachable=now --all; "
+        'rm -f "$(git rev-parse --git-path FETCH_HEAD)" "$(git rev-parse --git-path ORIG_HEAD)"', check=False)
+    if left := git.run(target, "rev-list", "--all", "--reflog", "--not", "HEAD", base, "--max-count=1"):
+        raise git.GitError(f"a commit later than the replayed change is still in the clone: {left}")
 
 
 def cmd_chat(args: argparse.Namespace) -> int:
