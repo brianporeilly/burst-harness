@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.104.0 (2026-12-31)
+
+### Features
+
+- **metrics**: Keep the usage of a killed run, and Codex's share of its plan
+  ([#148](https://github.com/brianporeilly/burst-harness/pull/148),
+  [`ab57a7e`](https://github.com/brianporeilly/burst-harness/commit/ab57a7e4f291901077536c2035d6fa7f0c9213a0))
+
+
 ## v0.103.1 (2026-12-31)
 
 ### Bug Fixes
