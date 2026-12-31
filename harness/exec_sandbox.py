@@ -94,6 +94,7 @@ class CommandSandbox(PosixShellSandbox):
     """Execute commands by prefixing them with an exec argv."""
 
     timeout_env = ""  # set in each command that has a timeout, to that timeout ("180s"); "": nothing is (ow_hook)
+    timeout_with: dict[str, str] = {}  # set next to it
 
     def __init__(self, prefix: list[str], *, working_dir: str | None = None, where: str = "",
                  stdin_prefix: list[str] | None = None, env: dict[str, str] | None = None) -> None:
@@ -141,7 +142,7 @@ class CommandSandbox(PosixShellSandbox):
         """Execute a command in the target, streaming output. At `timeout` it is killed there, and what it
         started with it, before SandboxTimeoutError is raised."""
         if timeout is not None and self.timeout_env:
-            env = {self.timeout_env: ow_policy.duration(timeout), **(env or {})}
+            env = {self.timeout_env: ow_policy.duration(timeout), **self.timeout_with, **(env or {})}
         shell = self._shell(command, cwd=cwd, env=env)
         run = ["sh", "-c", shell] if timeout is None else ["sh", "-c", TIMED, f"{timeout:f}", shell, "", TIMED]
         started = time.monotonic()

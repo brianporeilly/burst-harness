@@ -225,7 +225,9 @@ def config_label(cfg: Any) -> dict[str, Any]:
     work, so two runs under the same names but different settings are not compared by mistake. Where the run
     goes (target, sandbox, repo) and what it authenticates with are left out of the hash."""
     layers = [Path(p).stem for p in filter(None, os.environ.get("HARNESS_CONFIG", "").split(os.pathsep))]
-    settings = {key: value for key, value in sorted(asdict(cfg).items()) if key in SHAPING}
+    # A setting added since counts only once it is on, so the hashes of runs without it stay as they were.
+    settings = {key: value for key, value in sorted(asdict(cfg).items())
+                if key in SHAPING or key == "ow_tell_limit" and value}
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()
     return {"layers": layers, "hash": digest[:16]}
 

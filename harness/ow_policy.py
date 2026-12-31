@@ -61,6 +61,7 @@ WAIT_SECONDS = 100  # each `ow wait` in a `line` waits this long at most
 WAIT_MARGIN = 60  # and the rest of the line this long, for its shell call's timeout
 WAIT_DEFAULT = 540  # ow's own --timeout when none is given: 9 minutes
 LIMIT = "OUTWAIT_SHELL_TIMEOUT"  # what tells ow how long the shell call may run
+TAGS = "OUTWAIT_TAGS"  # tags each job started where it is set
 FOLLOWS_LIMIT = (0, 5)  # the first ow whose waits without a --timeout end before LIMIT
 WAIT_MOST = 1800  # run: the longest timeout given to a shell call for its waits
 OWN_TIMEOUT = WAIT_SECONDS + WAIT_MARGIN  # a call the model gave this long or longer: ow's suggestions set aside
@@ -126,13 +127,18 @@ def duration(seconds: float) -> str:
     return f"{max(1, int(seconds))}s"
 
 
+def follows_limit(run: Callable[[str], tuple[int, str]]) -> bool:
+    """Whether the ow there keeps its waits to LIMIT. False without ow, or when its version can't be told."""
+    code, out = run("ow --version")
+    found = re.search(r"(\d+)\.(\d+)", out) if code == 0 else None
+    return bool(found) and (int(found.group(1)), int(found.group(2))) >= FOLLOWS_LIMIT
+
+
 def default_wait(run: Callable[[str], tuple[int, str]], limit: float) -> float:
     """The seconds an ow wait without a --timeout takes at most, in a call told `limit` (LIMIT): from FOLLOWS_LIMIT
     on, 20 s less than the limit, or a sixth less when that is shorter. Before it, or when ow's version can't be
     told, WAIT_DEFAULT."""
-    code, out = run("ow --version")
-    found = re.search(r"(\d+)\.(\d+)", out) if code == 0 else None
-    if not found or (int(found.group(1)), int(found.group(2))) < FOLLOWS_LIMIT:
+    if not follows_limit(run):
         return WAIT_DEFAULT
     limit = max(1, int(limit))
     return max(1, int(limit - min(limit / 6, 20)))

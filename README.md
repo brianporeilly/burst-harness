@@ -698,6 +698,20 @@ The check of the line's own `ow` waits still applies to it.
 `ow_note` replaces the paragraph about `ow` with your own text, used as it is, in
 every mode but `off`; an empty one leaves the paragraph out.
 
+**Recipes that use `ow` themselves.** A repo with slow builds or tests can have
+its recipes run them through `ow`, so the agent needn't think of it.
+`ow_tell_limit = true`, in the repo's `.harness.toml` or your own settings, has
+the harness tell `ow` how long each shell call may run (as above) with `ow_hook`
+off too, and stop the `ow` jobs the run leaves running. The recipes go by that
+variable, so people and CI run the plain command. outwait's guide has the
+[recipes for `just` and `make`, and what to tell the
+agent](https://github.com/brianporeilly/outwait/blob/main/docs/how-to/use-in-project-recipes.md).
+
+It needs `ow` 0.5.0 or later in the sandbox: without it the harness says so and
+sets nothing, and the recipes run the plain command. `check_command` and
+`setup_command` are never told a limit, so they always run the plain command and
+see its own exit code. Codex isn't told either.
+
 Both engines: Strands through an intervention next to the git guardrails,
 Claude Code through a Bash hook (`harness/ow_policy.py`). HARNESS_RESULT's
 `metrics.ow` has each decision and what the model's next shell call did (ran
