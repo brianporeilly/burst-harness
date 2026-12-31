@@ -1008,7 +1008,7 @@ async function renderRun(name, id) {
   try { r = await api(`/api/jobs/${name}/runs/${id}`); } catch (err) { return; }
   const box = document.getElementById("run-detail");
   if (!box || selectedRun !== id) return;
-  const key = JSON.stringify([r.id, r.state, (r.output || "").length, r.report != null]);
+  const key = JSON.stringify([r.id, r.state, (r.output || "").length, r.output_error, r.report != null]);
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   const egress = r.egress || {};
@@ -1028,6 +1028,7 @@ async function renderRun(name, id) {
       el("table", {}, hosts.map(([host, count]) => el("tr", {}, el("td", {}, host), el("td", {}, `${count} request${count === 1 ? "" : "s"}`))),
         (egress.refused || []).map((d) => el("tr", {}, el("td", { class: "error" }, `${d.method || d.kind} ${d.host}${d.path || ""}`),
           el("td", { class: "error" }, d.detail || "refused"))))) : null,
+    r.output_error ? el("p", { class: "error" }, r.output_error) : null,
     r.output != null ? el("details", { "data-output": "" }, el("summary", {}, "Output"), el("pre", { class: "text" }, r.output)) : null,
   );
   if (openOutput) box.querySelector("details[data-output]").open = true;
@@ -1353,7 +1354,9 @@ async function renderTask() {
   const writing = document.activeElement === box.querySelector("[data-note]") && draft !== "";
   if (box.dataset.key === key) {
     // Only the output moves while a burst runs; keep it scrolled to the end if it was.
-    if (output && output.textContent !== (t.output || "")) {
+    // While the storage doesn't answer (output_error), what was shown stays, under a line saying so.
+    box.querySelector("[data-output-error]").textContent = t.output_error || "";
+    if (output && !t.output_error && output.textContent !== (t.output || "")) {
       const atEnd = output.scrollTop + output.clientHeight >= output.scrollHeight - 8;
       output.textContent = t.output || "";
       if (atEnd) output.scrollTop = output.scrollHeight;
@@ -1456,6 +1459,7 @@ async function renderTask() {
       t.state !== "queued" ? "None." : t.wait ? `Waiting for ${t.wait}.` : "Starting."),
     t.repo ? el("div", { "data-network": "" }) : null,
     el("h3", {}, "Output"),
+    el("p", { class: "error", "data-output-error": "" }, t.output_error || ""),
     el("pre", { class: "text", "data-output": "" }, t.output || ""),
   );
   if (writing) box.querySelector("[data-note]").focus();

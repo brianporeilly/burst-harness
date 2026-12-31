@@ -55,6 +55,7 @@ from collections.abc import Callable
 
 from harness import credentials, cron, job, models, plans
 
+from . import reads
 from .launch import Launched, LaunchError, Subprocess, granted
 from .servers import ModelServers, models_for, servers_for
 from .sources import JobSources
@@ -453,7 +454,7 @@ class JobRunner:
         return {
             **record,
             "report": report.read_text() if report.is_file() else None,
-            "output": _tail(output) if output.is_file() else None,
+            **reads.shown(("run", str(output)), lambda: _tail(output) if output.is_file() else None),
         }
 
 

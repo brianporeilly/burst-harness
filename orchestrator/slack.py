@@ -499,7 +499,8 @@ class SlackBot:
 
     def _tail(self, slug: str) -> str:
         try:
-            output = self.tasks.task(slug).get("output") or ""
+            task = self.tasks.task(slug)
+            output = task.get("output") or task.get("output_error") or ""
         except TasksError:
             return "(no output)"
         return "\n".join(output.rstrip().splitlines()[-TAIL_LINES:])[-2500:] or "(no output)"

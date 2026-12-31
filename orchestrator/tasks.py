@@ -101,6 +101,7 @@ from harness import agents, ask, credentials, egress, forge, git, job, models, r
 from harness.config import HarnessConfig
 from harness.gateway_control import Gateway, GatewayError
 
+from . import reads
 from .backend import EFFORTS, SpecError, check_model, model_choice, model_settings, task_providers
 from .jobs import OUTPUT, _iso, _tail, json_file
 from .launch import REPO, Launched, LaunchError, Subprocess, granted
@@ -305,9 +306,13 @@ class TaskRunner:
     def task(self, slug: str) -> dict[str, Any]:
         self.check_pr(slug, PR_FRESH)
         record = self._read(slug)
-        output = self._output(slug)
+
+        def output() -> str | None:
+            path = self._output(slug)
+            return _tail(path) if path.is_file() else None
+
         return {**record, "wait": self._waiting_for(record), "attention": attention(record),
-                "output": _tail(output) if output.is_file() else None}
+                **reads.shown(("task", str(self.outputs), slug), output)}
 
     def create(self, raw: dict[str, Any], *, user: str = "", slack: dict[str, str] | None = None,
                token: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -735,20 +740,27 @@ class TaskRunner:
     # --- its network: what the gateway refused it, and letting that through ---
 
     def _sandbox(self, record: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
-        """The last burst's sandbox (_sandbox_line), and whether that burst is still running."""
+        """The last burst's sandbox (_sandbox_line), and whether that burst is still running. Raises reads.Unanswered."""
         burst = (record.get("bursts") or [None])[-1]
         if not burst:
             return None, False
-        return _sandbox_line(self._output(record["slug"]), burst), record.get("state") == "running" \
-            and not burst.get("ended")
+        found = reads.READS.read(("sandbox", str(self.outputs), record["slug"], len(record["bursts"])),
+                                 lambda: _sandbox_line(self._output(record["slug"]), burst))
+        return found, record.get("state") == "running" and not burst.get("ended")
 
     def refusals(self, slug: str) -> dict[str, Any]:
         """What the gateway refused the task's last burst and nothing has let through since: from the gateway
         while the burst runs, from the events it kept once the burst ended."""
         record = self._read(slug)
-        found, running = self._sandbox(record)
+        unread = None
+        try:
+            found, running = self._sandbox(record)
+        except reads.Unanswered as err:
+            found, running, unread = None, record.get("state") == "running", str(err)
         answer: dict[str, Any] = {"egress": record.get("egress") or self.base.egress, "allow": record.get("allow") or [],
                                   "running": running, "sandbox": (found or {}).get("claim"), "refusals": []}
+        if unread:
+            answer["error"] = unread
         if found is None:
             return answer
         events: list[dict[str, Any]] = []
@@ -793,7 +805,13 @@ class TaskRunner:
         if scope == "everywhere":
             said.append(egress.allow(self.base, entry).replace(
                 " (gateways already running are not changed; approve a refusal for those)", ""))
-        found, running = self._sandbox(record)
+        try:
+            found, running = self._sandbox(record)
+        except reads.Unanswered as err:
+            if scope == "now":
+                raise TasksError(str(err)) from err
+            found, running = None, False
+            said.append(f"The burst running now, if any, was not told: {err}")
         gateway = Gateway.from_config(self.base) if running and found else None
         if gateway is not None:
             try:
@@ -1311,6 +1329,10 @@ class TaskRunner:
         except TasksError:
             pass  # removed meanwhile
         result = self._result(slug)
+        sandbox = None
+        # Read before the lock is taken, as the result is: storage that hangs holds up this task alone.
+        with contextlib.suppress(TasksError, IndexError):
+            sandbox = _sandbox_line(self._output(slug), self._read(slug)["bursts"][-1])
         done_with, fix, review = None, False, None
         with self.lock:
             self.running.pop(slug, None)
@@ -1340,7 +1362,7 @@ class TaskRunner:
                 record["bursts"][-1].update(ended=_now(), exit=code, state=state, delegated=result.get("delegated"),
                                             metrics=result.get("metrics"), config=result.get("config"),
                                             fallback=result.get("fallback"), project=result.get("project"),
-                                            egress=_sandbox_line(self._output(slug), record["bursts"][-1]))
+                                            egress=sandbox)
                 if state in ("failed", "cancelled"):
                     _give_back(record)
                 if isinstance(result.get("project"), dict):  # a project's milestone, its ticks, a plan change
