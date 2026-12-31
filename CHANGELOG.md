@@ -5,6 +5,21 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.105.0 (2026-12-31)
+
+### Bug Fixes
+
+- **review**: A replay's reviewer can't see the commits that came later
+  ([#149](https://github.com/brianporeilly/burst-harness/pull/149),
+  [`f0849d3`](https://github.com/brianporeilly/burst-harness/commit/f0849d395341862dc49ff1c0b3a61cc2f3071975))
+
+### Features
+
+- **review**: A repo can say what is blocking in its reviews
+  ([#147](https://github.com/brianporeilly/burst-harness/pull/147),
+  [`95d7ebf`](https://github.com/brianporeilly/burst-harness/commit/95d7ebfb4f690035295d5be9dab2ca2633861ac2))
+
+
 ## v0.104.0 (2026-12-31)
 
 ### Features
