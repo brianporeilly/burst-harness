@@ -37,6 +37,21 @@ if mode == "slow":
 if mode == "failed":
     print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}), flush=True)
     sys.exit(1)
+def record(name, *lines):  # its session record, as Codex 0.174.0 writes it
+    day = home / "sessions" / "2026" / "12" / "31"
+    day.mkdir(parents=True, exist_ok=True)
+    (day / name).write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
+def limits(at, primary, secondary):
+    return {"timestamp": at, "type": "event_msg", "payload": {"type": "token_count", "info": None, "rate_limits": {
+        "limit_id": "codex", "primary": {"used_percent": primary, "window_minutes": 300, "resets_at": 1795039800},
+        "secondary": {"used_percent": secondary, "window_minutes": 10080, "resets_at": 1795154400}, "credits": None}}}
+if (home / "auth.json").exists():
+    record("rollout-b.jsonl", limits("2026-12-31T01:03:00Z", 14.5, 3.0), limits("2026-12-31T01:04:00Z", 16.0, 3.5))
+    record("rollout-a.jsonl", limits("2026-12-31T01:02:00Z", 12.0, 3.0),
+           {"timestamp": "2026-12-31T01:09:00Z", "type": "response_item", "payload": {"text": '"rate_limits":{'}})
+else:
+    record("rollout-a.jsonl", {"timestamp": "2026-12-31T01:02:00Z", "type": "event_msg",
+                               "payload": {"type": "token_count", "info": None, "rate_limits": None}})
 said("1. **blocking** f.py:2 returns 1.\n\nVERDICT: REQUEST_CHANGES")
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 3, "output_tokens": 5}}), flush=True)
 """
@@ -84,6 +99,9 @@ def test_codex_reviews_the_pr_read_only(tmp_path, origin, pushed, comments, code
     assert "I'll read the change first" not in comments[0][1]
     assert result["metrics"]["tokens"]["output"] == 5
     assert (result["model"], result["base_url"]) == ("openai gpt-6.2-astra", "")
+    assert result["metrics"]["plan"] == (None if auth == "api-key" else {
+        "five_hour": {"start": 12.0, "end": 16.0, "resets": "2026-11-18T22:10:00+00:00"},
+        "seven_day": {"start": 3.0, "end": 3.5, "resets": "2026-11-20T06:00:00+00:00"}})
     seen = codex()
     assert 'extends = ":read-only"' in seen["config"] and '= "write"' not in seen["config"]
     assert f'"{seen["home"]}" = "deny"' in seen["config"]

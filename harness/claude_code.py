@@ -319,6 +319,7 @@ class ClaudeCodeEngine(TaskOutcome):
 
     def cleanup(self) -> None:
         """Remove the credentials file from a remote target, and the endpoint's token with its keeper."""
+        self.ctx.lead_metrics = self.metrics()  # report() isn't reached when the run, or this, raises
         if self.keeper is not None:
             self.keeper.stop()
             self.keeper = None
@@ -591,7 +592,7 @@ class ClaudeCodeEngine(TaskOutcome):
         transcript.of(self.ctx).claude(event)
         if kind == "assistant":
             if isinstance((event.get("message") or {}).get("usage"), dict):
-                self.seen.message(event["message"]["usage"])
+                self.seen.message(event["message"])
             for block in (event.get("message") or {}).get("content") or []:
                 if block.get("type") == "text" and block.get("text", "").strip():
                     print(block["text"].strip())
@@ -697,9 +698,13 @@ class ClaudeCodeEngine(TaskOutcome):
         """The lead's numbers for metrics.burst, as Claude Code reported them: its turns as model calls, the
         time its API calls took, and its own cost (at API list prices), with what claude_usage.py reads besides:
         per model, the plan's utilization, the largest prompt. What it does not report (tool time, cut-off
-        replies, window drops, retries) is None; its compactions are window_cuts. None when it recorded nothing at all."""
+        replies, window drops, retries) is None; its compactions are window_cuts. A run killed before its result (out of memory) has its
+        totals None, and what its messages said in `unreported`. None when it recorded nothing at all."""
         if self.result is None:
-            return None
+            if not self.seen.calls:
+                return None
+            return {"tool_calls": self.tool_calls, "tool_errors": self.tool_errors, "window_cuts": self.compactions,
+                    "cost_usd": None, **self.seen.numbers(), "api_errors": None, "subagents": None}
         usage = self.usage
         return {"model_seconds": round(self.api_ms / 1000, 1), "tool_seconds": None, "model_calls": self.turns,
                 "tool_calls": self.tool_calls, "tool_errors": self.tool_errors,

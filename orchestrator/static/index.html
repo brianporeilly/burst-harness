@@ -1200,6 +1200,7 @@ function metricsList(m) {
     ["Tool calls", m.tool_calls == null ? null : join(n(m.tool_calls), m.tool_errors ? `${n(m.tool_errors)} failed` : null)],
     ["Tokens", join(tokens.input != null ? `${n(tokens.input)} in` : null, tokens.output != null ? `${n(tokens.output)} out` : null,
       tokens.cache_read ? `${n(tokens.cache_read)} cache read` : null, tokens.cache_write ? `${n(tokens.cache_write)} cache write` : null)],
+    ["Not in the totals", m.unreported ? `${n(m.unreported.model_calls)} model calls of a run that was killed` : null],
     ["Largest prompt", m.peak_prompt_tokens ? n(m.peak_prompt_tokens) + (m.context_window
       ? ` of ${n(m.context_window)} (${Math.round(100 * m.peak_prompt_tokens / m.context_window)}%)` : "") : null],
     ["Window", join(m.window_cuts ? `${n(m.window_cuts)} cuts or compactions` : null, m.window_drops ? `${n(m.window_drops)} messages dropped` : null)],
