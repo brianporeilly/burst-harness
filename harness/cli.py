@@ -577,6 +577,7 @@ def _session(args: argparse.Namespace, body: Callable[[HarnessContext], str | No
     meter = usage.Meter(ctx.target).start()
     try:
         print(f"Working in: {ctx.target.describe()} (engine: {ctx.cfg.engine})")
+        ow_hook.settle(ctx)
         report = body(ctx)
     except BaseException:
         _killed(ctx, since)

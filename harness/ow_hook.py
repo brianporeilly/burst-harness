@@ -12,9 +12,10 @@ The modes and what is recorded are in ow_policy.py, which the Claude Code engine
   (ow_policy.duplicate). A call that ran out of time ("Execution timed out after N seconds") is
   counted in every mode, off included: metrics' `shell_timeouts`.
 * shell_limit(): the prompt's line about the shell's timeout.
-* tell_limit(): has the sandbox tell ow, in each shell call, how long that call may run.
+* tell_limit(): has the sandbox tell ow, in each shell call, how long that call may run, and tag its jobs (TAG).
+* settle(): turns ow_tell_limit off for a run whose target has no ow that keeps to it.
 * note(): the paragraph about ow for the system prompt (`ow_note`), in every mode but off.
-* stop_jobs(): before the harness commits, in every mode but off, any ow job still running is recorded
+* stop_jobs(): before the harness commits, when ow was told, any ow job of the run still running is recorded
   (metrics.ow.left_running) and stopped, so nothing goes on writing into the worktree.
 """
 
@@ -22,7 +23,9 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shlex
+from dataclasses import replace
 from typing import Any
 
 from strands import InterventionHandler
@@ -33,6 +36,7 @@ from . import loops, ow_policy
 from .exec_target import ExecTarget
 
 DEFAULT_SHELL_TIMEOUT = 120  # Strands' shell's own, and Claude Code's Bash tool's
+TAG = f"harness-{secrets.token_hex(6)}"  # on this run's ow jobs: a machine of someone's may have others
 SHELLS = ("shell", "sandbox_shell")
 TIMED_OUT = re.compile(r"Execution timed out after ([\d.]+) seconds")
 LIVE = "starting,running,draining"
@@ -77,11 +81,32 @@ def note(cfg: Any, timeout: int | None = None) -> str:
     return f"\n\n{NOTE.format(limit=limit)}"
 
 
+def told(cfg: Any) -> bool:
+    """Whether ow is told how long a shell call may run: in every mode but off, the prompt's alone included, and
+    with ow_tell_limit."""
+    return ow_policy.check_mode(cfg.ow_hook) != "off" or cfg.ow_tell_limit
+
+
+def settle(ctx: Any) -> None:
+    """Before the engine starts: ow_tell_limit goes off for this run where no ow keeps to it. A recipe that runs
+    ow when the limit is set would fail without ow, and with an older one wait past the end of the call."""
+    if not ctx.cfg.ow_tell_limit or ctx.cfg.ow_hook != "off":
+        return
+
+    def run(command: str) -> tuple[int, str]:
+        done = ctx.target.run_shell(command, check=False)
+        return done.returncode, done.stdout
+
+    if not ow_policy.follows_limit(run):
+        print("! ow_tell_limit is on, but there is no ow 0.5.0 or later here: shell calls run as without it.")
+        ctx.cfg = replace(ctx.cfg, ow_tell_limit=False)
+
+
 def tell_limit(sandbox: Any, cfg: Any) -> Any:
     """The sandbox, each of whose timed commands is now told its timeout, as settled for that call, in
-    OUTWAIT_SHELL_TIMEOUT: ow ends its waits before it. In every mode but off, the prompt's alone included."""
-    if ow_policy.check_mode(cfg.ow_hook) != "off":
-        sandbox.timeout_env = ow_policy.LIMIT
+    OUTWAIT_SHELL_TIMEOUT: ow ends its waits before it. Its jobs get TAG."""
+    if told(cfg):
+        sandbox.timeout_env, sandbox.timeout_with = ow_policy.LIMIT, {ow_policy.TAGS: TAG}
     return sandbox
 
 
@@ -191,12 +216,12 @@ class OwHook(InterventionHandler):
 
 
 def stop_jobs(ctx: Any) -> None:
-    """Record and stop the ow jobs still running in the target. Nothing with ow_hook off (the model was told
-    nothing of ow), and quietly nothing without ow there."""
-    if ctx.cfg.ow_hook == "off":
+    """Record and stop the run's ow jobs (TAG) still running in the target. Nothing when ow was not told (told),
+    and quietly nothing without ow there."""
+    if not told(ctx.cfg):
         return
     target = ctx.target
-    listed = target.run_shell(f"command -v ow >/dev/null 2>&1 || exit 0; ow ls --all --state {LIVE} --json",
+    listed = target.run_shell(f"command -v ow >/dev/null 2>&1 || exit 0; ow ls --all --state {LIVE} --tag {TAG} --json",
                               check=False)
     if listed.returncode != 0 or not listed.stdout.strip():
         return

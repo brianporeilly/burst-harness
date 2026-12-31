@@ -22,7 +22,8 @@ class RepoEnvironment(NotASandboxLocalEnvironment):
     not isolation -- commands still run with full host privileges.
     """
 
-    timeout_env = ""  # as CommandSandbox's
+    timeout_env = ""  # as CommandSandbox's, and the next
+    timeout_with: dict[str, str] = {}
 
     def __init__(self, root: Path, *, inherit_venv: bool = False) -> None:
         self.root = Path(root).resolve()
@@ -37,7 +38,7 @@ class RepoEnvironment(NotASandboxLocalEnvironment):
         # `execute()` passes cwd=None explicitly, so setdefault would not fire.
         if kwargs.get("cwd") is None:
             kwargs["cwd"] = str(self.root)
-        told = {self.timeout_env: ow_policy.duration(kwargs["timeout"])} \
+        told = {self.timeout_env: ow_policy.duration(kwargs["timeout"]), **self.timeout_with} \
             if self.timeout_env and kwargs.get("timeout") is not None else {}
         if self._env or told:
             kwargs["env"] = {**self._env, **told, **(kwargs.get("env") or {})}

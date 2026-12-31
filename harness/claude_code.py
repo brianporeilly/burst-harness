@@ -396,8 +396,8 @@ class ClaudeCodeEngine(TaskOutcome):
             # The Bash tool's default, and its most allowed, so the default is never cut back to it.
             ms = cfg.shell_timeout * 1000
             settings["env"] = {"BASH_DEFAULT_TIMEOUT_MS": str(ms), "BASH_MAX_TIMEOUT_MS": str(max(ms, BASH_MAX_MS))}
-        if cfg.ow_hook != "off":
-            settings.setdefault("env", {})[ow_policy.LIMIT] = f"{self.ow_limit()}s"
+        if ow_hook.told(cfg):
+            settings.setdefault("env", {}).update({ow_policy.LIMIT: f"{self.ow_limit()}s", ow_policy.TAGS: ow_hook.TAG})
         if self.keeper is not None:
             settings["apiKeyHelper"] = f"cat {shlex.quote(self.token_file)}"
         if not cfg.claude_attribution:

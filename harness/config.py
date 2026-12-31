@@ -417,6 +417,9 @@ class HarnessConfig:
     # The paragraph about ow, in every mode but off: "default" is the harness's own (ow_hook.NOTE), anything else
     # is used as it is, and "" is no paragraph.
     ow_note: str = "default"
+    # Tell ow how long each shell call may run (OUTWAIT_SHELL_TIMEOUT) with ow_hook off too, where ow 0.5.0 or later
+    # is installed: for a repo whose own recipes run their long commands through ow when that is set (README).
+    ow_tell_limit: bool = False
     # This many tool calls with nothing recorded (steering.py): the next tool result says to record. 0: never.
     record_nudge_calls: int = 40
     # A burst that ends after real work having recorded nothing is sent back once to record (steering.py).
@@ -557,4 +560,5 @@ REPO_SETTABLE = frozenset({
     "max_fixup_attempts", "require_clean_tree", "merge_base", "check_command",
     "check_timeout",
     "setup_command", "setup_timeout", "record_nudge_calls", "record_send_back", "docs_style",
+    "ow_tell_limit",
 })
