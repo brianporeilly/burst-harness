@@ -1319,6 +1319,7 @@ function reviewCell(b) {
   const link = said.posted || said.comment;
   return el("details", {}, el("summary", {}, line, verdict ? ` · ${verdict}` : "", link ? " · " : "",
     link ? el("a", { href: link, target: "_blank", rel: "noopener" }, said.posted ? "the review" : "its comment") : null,
+    said.rules ? ` · by the repo's rules (${said.rules.hash})` : "",
     said.reason ? ` · ${said.reason}` : ""),
     el("pre", { class: "text" }, said.review));
 }

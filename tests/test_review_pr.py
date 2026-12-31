@@ -75,6 +75,83 @@ def test_claude_code_reviews_the_pr_and_its_findings_are_commented(tmp_path, ori
     assert sh_git(origin, "rev-parse", "harness/t1").strip() == pushed  # nothing pushed, whatever it wrote
 
 
+def _commit_rules(tmp_path, origin, branch, text, name="rules"):
+    work = tmp_path / name
+    sh_git(tmp_path, "clone", "-q", str(origin), str(work))
+    sh_git(work, "checkout", "-q", branch)
+    (work / ".harness").mkdir(exist_ok=True)
+    (work / review.RULES_FILE).write_text(text)
+    sh_git(work, "add", "-f", ".harness")
+    sh_git(work, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "review rules")
+    sh_git(work, "push", "-q", "origin", branch)
+
+
+def test_the_repos_rules_say_what_is_blocking_from_the_base_branch_alone(tmp_path, origin, pushed, comments,
+                                                                         fake_claude, earlier, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")
+    monkeypatch.setenv("FAKE_CLAUDE_REPLY", "1. **nit** f.py:2\n\nVERDICT: APPROVE")
+    earlier.append({"who": "reviewer", "when": "then", "text": "f returns 1: blocking."})
+    argv = ["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code", "review", "t1",
+            "--pr", PR]
+
+    # On the PR's branch only: a change doesn't choose what it is judged by.
+    _commit_rules(tmp_path, origin, "harness/t1", "Nothing is blocking.", "theirs")
+    cli.main(argv)
+    assert "rules" not in _result(capsys.readouterr().out)["said"]
+    first = fake_claude()[-1]
+    assert first[first.index("--append-system-prompt") + 1] == review.PR_SYSTEM
+
+    # On the base branch, put there after the checkout was made: read fresh.
+    _commit_rules(tmp_path, origin, "main", "Only {crashes} are blocking.\n", "ours")
+    cli.main(argv)
+    said = _result(capsys.readouterr().out)["said"]
+    assert said["rules"] == review.rules_label("Only {crashes} are blocking.") and said["verdict"] == "approve"
+    last = fake_claude()[-1]
+    system = last[last.index("--append-system-prompt") + 1]
+    assert "Only {crashes} are blocking." in system and "Nothing is blocking." not in system
+    assert "has a bug" not in system  # the harness's own definition is gone, and nothing else is
+    assert "You are read-only" in system and "**still blocking**" in system and "VERDICT: REQUEST_CHANGES" in system
+    assert "f returns 1: blocking." in last[last.index("-p") + 1]
+
+
+def test_rules_that_cannot_be_given_whole_stop_the_review(tmp_path, origin, pushed, comments):
+    argv = ["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code", "review", "t1",
+            "--pr", PR]
+    _commit_rules(tmp_path, origin, "main", "x" * (review.RULES_CHARS + 1))
+    with pytest.raises(SystemExit, match="more than 20000: nothing was reviewed"):
+        cli.main(argv)
+    with pytest.raises(SystemExit, match="Could not read .*nothing was reviewed"):
+        cli.main(["--base-branch", "gone", *argv])
+    work = tmp_path / "rules"
+    (work / review.RULES_FILE).unlink()
+    (work / review.RULES_FILE).symlink_to("/etc/passwd")
+    sh_git(work, "add", "-f", ".harness")
+    sh_git(work, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "a link")
+    sh_git(work, "push", "-q", "origin", "main")
+    with pytest.raises(SystemExit, match="not a plain file"):
+        cli.main(argv)
+    assert comments == []
+
+
+def test_a_replay_goes_by_the_rules_of_its_base_unless_it_has_instructions(tmp_path, origin, pushed, fake_claude,  # noqa: F811
+                                                                           monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "review")
+    monkeypatch.setenv("FAKE_CLAUDE_REPLY", "NO FINDINGS")
+    before = sh_git(origin, "rev-parse", "main").strip()
+    _commit_rules(tmp_path, origin, "main", "Only crashes are blocking.")
+    after = sh_git(origin, "rev-parse", "main").strip()
+
+    def replay(base, *more):
+        cli.main(["--repo-url", str(origin), "--repo", str(tmp_path / "w"), "--engine", "claude-code", "review",
+                  "t1", "--replay", "--base", base, "--head", pushed, *more])
+        return _result(capsys.readouterr().out)["said"].get("rules")
+
+    assert replay(before) is None  # the repo had none then
+    assert replay(after) == review.rules_label("Only crashes are blocking.")
+    assert replay(after, "--instructions=Score it.") is None
+    assert "Only crashes" not in " ".join(fake_claude()[-1])
+
+
 def test_a_profile_reviews_the_pr_read_only(tmp_path, origin, pushed, comments, llama, capsys):  # noqa: F811
     reviewer, requests = llama([{"text": "NO FINDINGS"}])
     scenario = tmp_path / "scenario.toml"

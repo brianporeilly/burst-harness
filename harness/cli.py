@@ -936,7 +936,11 @@ def cmd_review(args: argparse.Namespace) -> int:
         ctx.side = bool(getattr(args, "side", False))
         _project_or_side(ctx)  # a project's brief carries the milestone, not a task document
         try:
-            findings, by = review.of_pr(ctx, args.pr or "", args.by or "", replay=args.replay,
+            # Before the reviewer starts. A replay's own instructions say what it judges by.
+            rules = "" if args.instructions else review.repo_rules(ctx, fetch=not args.replay)
+            if rules:
+                print(f"What is blocking is the repo's to say: {review.RULES_FILE} on {cfg.remote}/{cfg.base_branch}.")
+            findings, by = review.of_pr(ctx, args.pr or "", args.by or "", replay=args.replay, rules=rules,
                                         instructions=args.instructions or "", exclude=tuple(args.exclude))
         except ValueError as err:
             raise SystemExit(str(err)) from err
@@ -945,6 +949,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         print("\n" + findings)
         said, text = review.verdict(findings)
         ctx.terminal, ctx.said = "reviewed", {"review": text, "by": by, "verdict": said}
+        if rules:
+            ctx.said["rules"] = review.rules_label(rules)
         if args.replay:
             ctx.said["replay"] = {**replay, "pr": args.pr or None}
             print(f"\nReplayed ({said.replace('_', ' ')}): nothing was posted.")
