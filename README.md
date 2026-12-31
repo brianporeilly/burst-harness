@@ -359,6 +359,30 @@ request changes when something is. Its limits are `pr_review_max_minutes`
 (default 30) and `pr_review_max_calls` (default 60). A profile whose model
 call fails (unreachable, out of credit) fails the review and posts nothing.
 
+**A repo's own review rules.** A repo can say itself what is blocking and what
+is a nit, in `.harness/review-rules.md` (at most 20,000 characters). It takes
+the place of the harness's own definition above, in every review of an open PR
+(asked for, or the review loop's) and in a replay without `--instructions`,
+whoever the reviewer is. It's read from the base branch, never from the PR's, so
+a change can't loosen its own review: a PR that edits the file is reviewed by
+the rules it would replace. The rest stays the harness's: read-only, the
+findings marked **blocking** or **nit**, what was said before, **still
+blocking**, and the verdict. `said.rules` has the file's `path` and a `hash` of
+its text, to tell reviews by different rules apart. If the file can't be read, or
+is too long, the review fails and posts nothing. An example:
+
+```markdown
+A request for changes costs another round of work, so block only on what is
+worth one. A finding is blocking when the change:
+- leaves an Accept item of the current milestone unmet, or ticked without a test
+  or check that backs it;
+- has a bug someone would realistically hit. Say how it would be reached;
+- weakens or removes a test, or breaks a rule of PLAN.md or AGENTS.md.
+
+Everything else is a nit, among them a bug that needs absurd input, and mistakes
+in logs or records that nobody would build the wrong thing from.
+```
+
 **Codex as the reviewer** uses the Codex tasks' API key or ChatGPT login, on a
 permissions profile that starts from Codex's own `:read-only`: its commands can
 read the repo and use the sandbox's network, but can't write anywhere (`/tmp`
