@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.102.2 (2026-12-31)
+
+### Bug Fixes
+
+- **metrics**: Name what a Codex or Claude Code run ran on, not the harness's own engine's provider
+  ([#143](https://github.com/brianporeilly/burst-harness/pull/143),
+  [`2d4d480`](https://github.com/brianporeilly/burst-harness/commit/2d4d480fab827d13e437cde360574f8a73b9f9d9))
+
+
 ## v0.102.1 (2026-12-30)
 
 ### Bug Fixes
