@@ -5,6 +5,15 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.103.1 (2026-12-31)
+
+### Bug Fixes
+
+- **orchestrator**: A task is still shown when the storage its output is on hangs
+  ([#146](https://github.com/brianporeilly/burst-harness/pull/146),
+  [`ef37abe`](https://github.com/brianporeilly/burst-harness/commit/ef37abe45893f375d839aa99bb11412a58ff1c30))
+
+
 ## v0.103.0 (2026-12-31)
 
 ### Features
