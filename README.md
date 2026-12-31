@@ -1424,7 +1424,10 @@ shows which are there.
 **Output.** Each line of a task's or a job's output (`output.log`: the
 harness's lines, and Claude Code's or Codex's) starts with the time it arrived,
 `14:03:07`, with the date as well on a burst's first line and when the day
-changes. The `HARNESS_*` lines the orchestrator reads are left as printed.
+changes. The `HARNESS_*` lines the orchestrator reads are left as printed. When
+the storage it is on doesn't answer within 5 seconds (a network filesystem can
+hang), the page and `GET /api/tasks/SLUG` show everything else, with `output`
+null and why in `output_error`. The burst itself may be going on as usual.
 
 **Settings.** The Settings tab sets credentials in the page instead of the
 orchestrator's environment: a git token, `ANTHROPIC_API_KEY`,
