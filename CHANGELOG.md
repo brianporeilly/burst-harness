@@ -5,6 +5,19 @@ their entries are kept without links.
 
 <!-- version list -->
 
+## v0.103.0 (2026-12-31)
+
+### Features
+
+- **agent**: Outwait 0.7.0 in the sandbox
+  ([#144](https://github.com/brianporeilly/burst-harness/pull/144),
+  [`88f05d1`](https://github.com/brianporeilly/burst-harness/commit/88f05d1a7ba117311cac2b569c7f5372f952a968))
+
+- **agent**: Ow_tell_limit, for repos whose recipes run through outwait
+  ([#145](https://github.com/brianporeilly/burst-harness/pull/145),
+  [`cd97a2c`](https://github.com/brianporeilly/burst-harness/commit/cd97a2c10a17f727bb93e93ee6afc26a12922820))
+
+
 ## v0.102.2 (2026-12-31)
 
 ### Bug Fixes
