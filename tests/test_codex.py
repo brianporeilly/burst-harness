@@ -116,7 +116,7 @@ def test_codex_burst(origin, tmp_path, monkeypatch, codex_cli, mode, turns):
     report = cli._drive(ctx, "do the task", resume=False)
     assert report == f"  {turns} Codex turn(s)"
     # No model named: the result says the one Codex chose, from its session record.
-    assert codex.model_label(ctx) == f"{ctx.cfg.provider} gpt-6.2-sol"
+    assert codex.model_label(ctx) == "openai gpt-6.2-sol"
     assert ctx.lead_metrics["tokens"]["cache_read"] == (3 * turns if turns else None)
     found = transcript.of(ctx).data(ctx, ctx.terminal, {})
     assert found["agents"][0]["format"] == "codex"

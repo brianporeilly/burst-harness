@@ -495,6 +495,19 @@ def _project_result(ctx: HarnessContext) -> dict[str, object] | None:
             "checkpoint": end.get("checkpoint") or None}
 
 
+def _ran_on(ctx: HarnessContext) -> tuple[str, str]:
+    """The provider and model a run used, and its endpoint, as HARNESS_RESULT shows them. Codex, and Claude Code
+    unless the provider gives it an endpoint, don't read the provider and base_url set for the harness's own
+    engine, which may be a local model's (an orchestrator's default, say)."""
+    cfg = ctx.cfg
+    if cfg.engine == "codex":
+        return model_label(ctx), ""
+    if cfg.engine == "claude-code" and cfg.provider != "anthropic" \
+            and models.provider_attr(cfg.provider, "target_endpoint") is None:
+        return f"anthropic {cfg.model_id}", ""
+    return f"{cfg.provider} {models.model_name(cfg)}", cfg.base_url
+
+
 def _result_line(ctx: HarnessContext, state_name: str) -> None:
     """One machine-readable line for whatever launched this (a Job, the orchestrator). `target`
     reattaches a later run to this one's sandbox, which is still there if `kept`. `said` is what the
@@ -502,11 +515,11 @@ def _result_line(ctx: HarnessContext, state_name: str) -> None:
     said = {key: [_cut(v) for v in value] if isinstance(value, list) else _cut(value, SAID_LIMITS.get(key, SAID_LIMIT))
             for key, value in ctx.said.items()}
     criteria = (ctx.project_end or {}).get("criteria")
+    model, base_url = _ran_on(ctx)
     result = {
         "slug": ctx.slug, "branch": ctx.branch, "state": state_name, "pr": ctx.pr_url,
         "engine": ctx.cfg.engine, "target": ctx.target.attach_hint() or None, "kept": ctx.kept,
-        "model": model_label(ctx) if ctx.cfg.engine == "codex" else f"{ctx.cfg.provider} {models.model_name(ctx.cfg)}",
-        "base_url": ctx.cfg.base_url, "agent": ctx.agent or None,
+        "model": model, "base_url": base_url, "agent": ctx.agent or None,
         "delegated": {name: {"calls": used["calls"], "input": used.get("inputTokens", 0),
                              "output": used.get("outputTokens", 0),
                              **({"metrics": {"schema": metrics.METRICS_SCHEMA, **used["metrics"]}}

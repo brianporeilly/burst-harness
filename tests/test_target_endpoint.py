@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from harness import containers, job, models
+from harness import cli, containers, job, models
 from harness.claude_code import ENV_FILE, TOKEN_FILE, ClaudeCodeEngine, ClaudeCodeError
 from harness.config import HarnessConfig
 from harness.context import HarnessContext
@@ -118,3 +118,14 @@ def test_an_endpoint_must_be_https(monkeypatch):
     with pytest.raises(models.ProviderError, match="https"):
         models.target_endpoint(HarnessConfig(provider=GATEWAY))
     assert models.target_endpoint(HarnessConfig()) is None
+
+
+@pytest.mark.parametrize(("provider", "base_url", "shown"), [
+    ("llamacpp", "http://127.0.0.1:9", ("anthropic claude-opus-5-5", "")),  # set for the harness's own engine
+    ("anthropic", "", ("anthropic claude-opus-5-5", "")),
+    (GATEWAY, "https://ai.example.com", (f"{GATEWAY} claude-opus-5-5", "https://ai.example.com")),
+])
+def test_a_claude_code_run_is_shown_on_what_it_ran_on(provider, base_url, shown):
+    cfg = HarnessConfig(engine="claude-code", provider=provider, base_url=base_url, model_id="claude-opus-5-5")
+    ctx = type("Ctx", (), {"cfg": cfg})()
+    assert cli._ran_on(ctx) == shown

@@ -72,6 +72,9 @@ def test_codex_reviews_the_pr_read_only(tmp_path, origin, pushed, comments, code
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "state"))
         _login(HarnessConfig(state_dir=str(tmp_path / "state")))
+    # The harness's own engine is set to a local model, as an orchestrator's may be: not what Codex runs on.
+    monkeypatch.setenv("HARNESS_PROVIDER", "llamacpp")
+    monkeypatch.setenv("HARNESS_BASE_URL", "http://127.0.0.1:9")
     assert _review(tmp_path, origin) == cli.EXIT_DONE
     result = _result(capsys.readouterr().out)
     assert result["state"] == "reviewed"
@@ -79,7 +82,8 @@ def test_codex_reviews_the_pr_read_only(tmp_path, origin, pushed, comments, code
     assert result["said"] == {"review": "1. **blocking** f.py:2 returns 1.", "verdict": "request_changes",
                               "by": "Codex (gpt-6.2-astra, effort high)", "comment": f"{PR}#issuecomment-1"}
     assert "I'll read the change first" not in comments[0][1]
-    assert result["metrics"]["tokens"]["output"] == 5 and result["model"].endswith("gpt-6.2-astra")
+    assert result["metrics"]["tokens"]["output"] == 5
+    assert (result["model"], result["base_url"]) == ("openai gpt-6.2-astra", "")
     seen = codex()
     assert 'extends = ":read-only"' in seen["config"] and '= "write"' not in seen["config"]
     assert f'"{seen["home"]}" = "deny"' in seen["config"]
