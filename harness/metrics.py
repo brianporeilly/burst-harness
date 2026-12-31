@@ -19,6 +19,8 @@
   cost_usd             approximate, from PRICES; 0 for a local llama.cpp model; null when the price is not known.
                        In `metrics` it is the lead's and its delegates' together, null if any of them is not known
   fixups, handoffs     re-prompts for work left uncommitted (or a job's missing report); questions to the user
+  unreported           the model calls of a Claude Code run killed before it gave its totals, which leave them out:
+                       {model_calls, models} (claude_usage.py), or None when nothing is missing
   checks               check_command before a PR: {run, failed}, or None when none ran
   setup                setup_command before the model: {exit, seconds}, or None when none ran
   review               review_with before the PR: {by, outcome}, or None when none ran

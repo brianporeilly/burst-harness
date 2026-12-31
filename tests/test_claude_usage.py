@@ -58,6 +58,35 @@ def test_a_bursts_plan_models_and_largest_prompt(tmp_path):
     assert numbers["cost_usd"] == 0.002 and numbers["model_calls"] == 2  # the totals as before
 
 
+def _call(name, inp, cache_read, cache_write, model="claude-opus-5-5"):
+    event = _message(inp, cache_read, cache_write)
+    event["message"].update(id=name, model=model)
+    return event
+
+
+def test_a_run_killed_before_its_result_still_says_what_its_calls_used(tmp_path):
+    """Out of memory after two hours, a burst had every number null."""
+    ctx = HarnessContext(target=LocalTarget(repo=str(tmp_path)), cfg=HarnessConfig(), slug="t", branch="b",
+                         state_key="k")
+    engine = ClaudeCodeEngine(ctx)
+    for event in (_limits(0.51, 0.73), _call("m1", 2, 0, 900), _call("m1", 2, 0, 900),  # a message per block
+                  _call("m2", 3, 900, 50), _call("m3", 1, 10, 0, "claude-haiku-5-5"), _call("m4", 0, 0, 0)):
+        engine._on_line(json.dumps(event))
+    engine.cleanup()  # report() isn't reached when the sandbox's end raises
+    numbers = metrics.burst(ctx.lead_metrics, {}, seconds=10, fixups=0, handoffs=0)
+    assert numbers["unreported"] == {"model_calls": 3, "models": {
+        "claude-opus-5-5": {"model_calls": 2, "input": 5, "cache_read": 900, "cache_write": 950},
+        "claude-haiku-5-5": {"model_calls": 1, "input": 1, "cache_read": 10, "cache_write": 0}}}
+    assert (numbers["tokens"], numbers["cost_usd"], numbers["model_calls"], numbers["subagents"]) == (None,) * 4
+    assert numbers["plan"]["five_hour"]["end"] == 51.0 and numbers["peak_prompt_tokens"] == 953
+
+    # A run that ended, then a fix-up that was killed: the first's totals, and the second's calls beside them.
+    engine._on_line(json.dumps(_result(0.01)))
+    assert engine.metrics()["unreported"] is None and engine.metrics()["cost_usd"] == 0.01
+    engine._on_line(json.dumps(_call("m5", 4, 1000, 0)))
+    assert engine.metrics()["unreported"]["model_calls"] == 1 and engine.metrics()["cost_usd"] == 0.01
+
+
 def test_on_an_api_key_there_is_no_plan(tmp_path):
     ctx = HarnessContext(target=LocalTarget(repo=str(tmp_path)), cfg=HarnessConfig(), slug="t", branch="b",
                          state_key="k")

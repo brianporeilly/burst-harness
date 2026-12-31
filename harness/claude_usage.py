@@ -1,7 +1,8 @@
 """What Claude Code says of its own usage, beyond its result's totals: for HARNESS_RESULT's `metrics`.
 
 Read from its stream-json (claude_code.ClaudeCodeEngine._on_line):
-  assistant messages   each call's `usage`: the largest prompt (its input, cache reads and cache writes)
+  assistant messages   each call's `usage`: the largest prompt (its input, cache reads and cache writes), and, for
+                       the calls no result came for (`claude` was killed), those same counts (`unreported`)
   rate_limit_event     the plan's state: `unifiedWindows`, each window's utilization (0-1), reset time and
                        status (five_hour, seven_day...), and whether overage is in use. Sent as a run starts
                        and when it changes; on an API key, never
@@ -29,12 +30,33 @@ class ClaudeUsage:
         self.terminal_reason: str | None = None
         self.api_errors = 0
         self.subagents = 0
+        # The calls since the last result, by message id: a message comes once for each of its blocks, with the
+        # same usage each time.
+        self.calls: dict[str, tuple[str, dict[str, int]]] = {}
 
-    def message(self, usage: dict[str, Any]) -> None:
+    def message(self, message: dict[str, Any]) -> None:
         """An assistant message's usage: one call's prompt."""
-        prompt = sum(int(usage.get(key) or 0) for key in
-                     ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        usage = message["usage"]
+        counts = {ours: int(usage.get(theirs) or 0) for ours, theirs in
+                  (("input", "input_tokens"), ("cache_read", "cache_read_input_tokens"),
+                   ("cache_write", "cache_creation_input_tokens"))}
+        prompt = sum(counts.values())
         self.peak = max(self.peak, prompt)
+        if prompt and message.get("id"):  # not one Claude Code wrote itself, such as a limit's notice
+            self.calls[str(message["id"])] = (str(message.get("model") or ""), counts)
+
+    def unreported(self) -> dict[str, Any] | None:
+        """The model calls no result came for, because `claude` was killed first: how many, and their prompts'
+        tokens, by model. Their output and cost are not known: a message's usage is from when its reply began."""
+        if not self.calls:
+            return None
+        models: dict[str, dict[str, int]] = {}
+        for model, counts in self.calls.values():
+            entry = models.setdefault(model, {"model_calls": 0, "input": 0, "cache_read": 0, "cache_write": 0})
+            entry["model_calls"] += 1
+            for key, count in counts.items():
+                entry[key] += count
+        return {"model_calls": len(self.calls), "models": models}
 
     def rate_limit(self, info: dict[str, Any]) -> None:
         windows = info.get("unifiedWindows")
@@ -50,6 +72,7 @@ class ClaudeUsage:
         self.last = state
 
     def result(self, event: dict[str, Any]) -> None:
+        self.calls.clear()  # in its totals
         per_model = event.get("model_usage_since_last_result")
         if not isinstance(per_model, dict):
             per_model = event.get("modelUsage") if isinstance(event.get("modelUsage"), dict) else {}
@@ -99,7 +122,8 @@ class ClaudeUsage:
         windows = [used.get("context_window") for used in self.models.values() if used.get("context_window")]
         return {"peak_prompt_tokens": self.peak or None, "context_window": max(windows) if windows else None,
                 "model_usage": self.models or None, "plan": self.plan(), "terminal_reason": self.terminal_reason,
-                "api_errors": self.api_errors, "subagents": self.subagents}
+                "api_errors": self.api_errors, "subagents": self.subagents,
+                "unreported": self.unreported()}
 
 
 def _percent(value: Any) -> float | None:

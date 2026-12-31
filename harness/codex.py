@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shlex
@@ -9,13 +10,14 @@ import sys
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
 from . import budget, codex_auth, credentials, mcp, skills, transcript
 from .config import HarnessConfig
 from .context import HarnessContext
-from .exec_target import LocalTarget, SubprocessTarget
+from .exec_target import ExecError, LocalTarget, SubprocessTarget
 from .task_outcome import BAD_OUTCOME, NO_OUTCOME, OUTCOME_PATH, TaskOutcome
 
 API_KEY = "OPENAI_API_KEY"
@@ -91,6 +93,7 @@ class CodexProcess:
         self.completed = False
         self.tools = 0
         self.errors = 0
+        self.plan: dict[str, Any] | None = None  # a ChatGPT login's limits (_plan)
         self.local = isinstance(ctx.target, LocalTarget) or ctx.cfg.target == "ssh"
         self.git_dir = ""
 
@@ -317,6 +320,8 @@ class CodexProcess:
                 timer.cancel()
                 timer.join()
             self.target.run_shell(f"rm -f {location}/pid", cwd="/", check=False)
+            with contextlib.suppress(ExecError):  # the run's own error is the one to show
+                self.plan = self._plan() or self.plan
             self.ctx.lead_metrics = self.metrics()
         if code != 0 and not budget.of(self.ctx).reason:
             print(f"! Codex exited with status {code}.", flush=True)
@@ -332,10 +337,35 @@ class CodexProcess:
         name = re.fullmatch(r'"model":"([^"]*)"', found.stdout.strip())
         return name.group(1) if name and len(name.group(1)) <= 100 else ""
 
+    def _plan(self) -> dict[str, Any] | None:
+        """The ChatGPT login's limits, from the run's session records: each window's use in percent after the
+        run's first model call and after its last, and when it resets. None on an API key, which has none."""
+        found = self.target.run_shell(
+            f"find {shlex.quote(self.dir)}/sessions -name '*.jsonl' -exec grep -h '\"rate_limits\":{{' {{}} + "
+            "2>/dev/null | sort | sed -n '1p;$p'", check=False, cwd="/")  # by time: a line starts with its own
+        seen = []
+        for line in found.stdout.splitlines():
+            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                limits = json.loads(line)["payload"]["rate_limits"]
+                seen.append({_window(w["window_minutes"]): w for w in (limits.get("primary"), limits.get("secondary"))
+                             if w and w.get("window_minutes")})
+        if not seen or not seen[-1]:
+            return None
+        return {name: {"start": seen[0].get(name, {}).get("used_percent"), "end": now.get("used_percent"),
+                       "resets": datetime.fromtimestamp(now["resets_at"], UTC).isoformat(timespec="seconds")
+                       if now.get("resets_at") else None}
+                for name, now in seen[-1].items()}
+
     def metrics(self) -> dict[str, Any]:
         return {"tool_calls": self.tools, "tool_errors": self.errors, "codex_turns": self.turns,
                 "tokens": {"input": self.usage.get("input_tokens"), "output": self.usage.get("output_tokens"),
-                           "cache_read": self.usage.get("cached_input_tokens"), "cache_write": None}}
+                           "cache_read": self.usage.get("cached_input_tokens"), "cache_write": None},
+                "plan": self.plan}
+
+
+def _window(minutes: int) -> str:
+    """A limit window's name, as Claude Code's are named."""
+    return {300: "five_hour", 10080: "seven_day"}.get(minutes, f"{minutes}_minutes")
 
 
 class CodexReview(CodexProcess):

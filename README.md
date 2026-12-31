@@ -165,6 +165,11 @@ scrape from the log:
 Each entry in `delegated` has a delegate's own `metrics`. A number an engine
 doesn't report is null. Claude Code, for example, gives no tool time.
 
+With Codex on a ChatGPT login, `metrics.plan` has each limit window
+(`five_hour`, `seven_day`, or its length, such as `60_minutes`): its use in percent
+at `start` (after the run's first model call) and `end`, and when it `resets`.
+It comes from Codex's own session record, and is null on an API key.
+
 With Claude Code as the lead, `metrics` also includes what Claude Code reports
 about its own usage, read from its stream:
 
@@ -177,6 +182,12 @@ about its own usage, read from its stream:
   API key, `plan` is null.
 - `terminal_reason`, `api_errors` and `subagents` (how many subagents it
   spawned).
+- `unreported`: Claude Code gives its totals when a run ends, so one that was
+  killed first (its sandbox out of memory, say) gives none. This has what its
+  messages said until then: `model_calls`, and per model in `models` its
+  calls and their `input`, `cache_read` and `cache_write` tokens. The totals
+  above leave them out. Their output tokens and cost aren't known. It is null when
+  nothing is missing.
 
 Claude Code's cost is at API list prices. On a subscription that's what the
 same tokens would cost on the API, not what you spend, but it's still a fixed
