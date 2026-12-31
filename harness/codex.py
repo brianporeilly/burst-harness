@@ -68,8 +68,9 @@ def named_model(cfg: HarnessConfig) -> str:
 
 def model_label(ctx: HarnessContext) -> str:
     """The run's provider and model, as HARNESS_RESULT shows them: the model Codex says it used when none was
-    named, or "default" when it said nothing."""
-    return f"{ctx.cfg.provider} {named_model(ctx.cfg) or ctx.engine_model or 'default'}"
+    named, or "default" when it said nothing. The provider is OpenAI's whatever the configuration names for
+    the harness's own engine: Codex doesn't read that."""
+    return f"openai {named_model(ctx.cfg) or ctx.engine_model or 'default'}"
 
 
 class CodexProcess:
